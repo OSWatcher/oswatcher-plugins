@@ -20,13 +20,17 @@ pip install oswatcher-plugins
 
 ## Usage
 
-Plugins are run via the `runner` CLI against a [neogit](https://github.com/OSWatcher/neogit) branch:
+Plugins are run via the `runner` CLI against a single [neogit](https://github.com/OSWatcher/neogit) commit:
 
 ```bash
-runner <plugin_name> <branch_name>
+runner <commit_hash> <plugin_name>
 # example:
-runner symbols Windows_10_21H2
+runner 930b7dc140b50b00c192a9ae7f97174823deb378 SYMBOLS
 ```
+
+Available plugins: `FILETYPE`, `SYMBOLS`, `WINREG`, `SYSCALLS`, `LINUX_SYMBOLS`
+(the name is case-insensitive). Use `runner --help` for the full option list,
+including `--force` to rerun a plugin that has already been executed on the commit.
 
 ## Requirements
 
