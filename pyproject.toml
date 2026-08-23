@@ -35,10 +35,12 @@ regipy = "^4.1.1"
 jsonschema = "^4.21.1"
 pypeln = "^0.4.9"
 requests = "^2.31"
-# setuptools required for pkg_resources compatibility
-# pypeln -> stopit -> pkg_resources (may be missing in some virtual environments)
+# setuptools pinned <81 for pkg_resources availability.
+# pypeln -> stopit imports pkg_resources at module load, and setuptools 81
+# removed it, so an unpinned setuptools breaks `runner` on a fresh install.
+# stopit 1.1.2 is the latest release and still carries the import.
 # See: https://github.com/glenfant/stopit/issues/32
-setuptools = "*"
+setuptools = "<81"
 gitpython = "^3.1.0"
 
 
