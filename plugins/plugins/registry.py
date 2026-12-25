@@ -136,6 +136,7 @@ class WinRegistryPlugin(AbstractPlugin):
 
     def run(self, commit: Commit):
         fs: Tree = commit.filesystem.single()
+        failed = []
         for hive_path, root_hive in HIVE_MAPPING.items():
             try:
                 blob = fs.get_blob_at_path(hive_path)
@@ -147,6 +148,11 @@ class WinRegistryPlugin(AbstractPlugin):
                         self.attach_root_key_to_blob(blob, node.return_value, root_hive.name)
             except FileNotFoundError:
                 self.logger.warning("Not found: %s", hive_path)
+            except Exception:
+                self.logger.exception("Failed to dump %s", hive_path)
+                failed.append(str(hive_path))
+        if failed:
+            raise RuntimeError(f"Failed to dump {len(failed)} hive(s): {', '.join(failed)}")
 
     def dump_hive(self, hive_win_path: PurePath, hive_local_path: Path, root_hive: PurePath):
         """Dump a Windows registry hive
