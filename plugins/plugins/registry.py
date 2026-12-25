@@ -117,7 +117,8 @@ class WinRegMerkleVisitor(MerkleVisitor):
             # so we don't end up with a giant tree in memory
             # TODO: this breaks the plugin: when the node is about to be inserted, he apparently has no children anymore
             # merkle_node.children.clear()
-            merkle_children[child_node.name] = merkle_node
+            # a key can hold a subkey and a value of the same name
+            merkle_children[(merkle_node.label, child_node.name)] = merkle_node
         # compute final hash
         merkle_node = WinRegKeyMerkleNode(  # type: ignore[call-arg]
             hash=hash_obj.hexdigest(), children=merkle_children, label=MerkleLabel.Tree, key=node.key
@@ -196,7 +197,7 @@ class WinRegistryPlugin(AbstractPlugin):
                 "value": str(child_node.value.value),
                 "type": child_node.value.value_type,
             }
-            for child_name, child_node in node.children.items()
+            for (_, child_name), child_node in node.children.items()
             if child_node.label == MerkleLabel.Blob
         ]
         child_keys = [
@@ -204,7 +205,7 @@ class WinRegistryPlugin(AbstractPlugin):
                 "name": child_name,
                 "hash": child_node.hash,
             }
-            for child_name, child_node in node.children.items()
+            for (_, child_name), child_node in node.children.items()
             if child_node.label == MerkleLabel.Tree
         ]
         self.neogit.db.cypher_query(
