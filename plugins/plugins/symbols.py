@@ -14,8 +14,7 @@ from contextlib import contextmanager, suppress
 from enum import Enum, auto
 from pathlib import Path, PurePath
 from typing import Dict, Generator, Optional, Tuple
-from urllib import parse as urllib_parse
-from urllib import request as urllib_request
+from urllib.error import HTTPError
 
 import lief
 import pypeln as pl
@@ -24,12 +23,18 @@ from neogit.core.merkle import MerkleVisitor
 from neogit.core.model import MerkleLabel, MerkleNode, Node
 from neogit.core.visitor import VisitedNode
 from neogit.model.neo import Commit
+from volatility3.framework import constants
 from volatility3.framework.contexts import Context
-from volatility3.framework.symbols.windows.pdbconv import PdbReader, PdbRetreiver
+from volatility3.framework.layers.resources import ResourceAccessor
+from volatility3.framework.symbols.windows.pdbconv import PdbReader
 
 from plugins.plugins.symbols_repository import SymbolsRepository
 from plugins.plugins.symbols_service import filter_valid_filenames, parse_symbols_from_json
 from plugins.types import AbstractPlugin, UniqueConstraint
+
+
+class NoSymbolsError(Exception):
+    """The file has no published symbols: running again will not find them"""
 
 
 @contextmanager
@@ -321,20 +326,19 @@ def _pdb_progress_callback(percentage, description):
 
 def retrieve_pdb(guid, age, pdb_name) -> str:
     logging.debug("Retrieving PDB: %s - GUID: %s - Age: %s", pdb_name, guid, age)
-    filename = PdbRetreiver().retreive_pdb(
-        guid + str(age), file_name=pdb_name, progress_callback=_pdb_progress_callback
-    )
-    logging.debug("filename: %s", filename)
-    if not filename:
-        raise ValueError("PDB file could not be retrieved from the internet")
-    url = urllib_parse.urlparse(filename, scheme="file")
-    if url.scheme == "file":
-        if not Path(filename).exists():
-            logging.error(f"File {filename} does not exists")
-        location = "file:" + urllib_request.pathname2url(str(Path(filename).absolute()))
-    else:
-        location = filename
-    return location
+    file_name = ".".join(pdb_name.split(".")[:-1] + ["pdb"])
+    # volatility's PdbRetreiver hides why a download failed, so open the URLs here.
+    # a compressed PDB is published as .pd_
+    for suffix in (file_name, f"{file_name[:-1]}_"):
+        location = f"{constants.SYMBOL_SERVER_URL}/{file_name}/{guid}{age}/{suffix}"
+        try:
+            # fills the cache read by PdbReader
+            with ResourceAccessor(_pdb_progress_callback).open(location):
+                return location
+        except HTTPError as e:
+            if e.code != 404:
+                raise
+    raise NoSymbolsError(f"PDB {pdb_name} is not published on the symbol server")
 
 
 @define(auto_attribs=True)
@@ -385,8 +389,13 @@ class SymbolsPlugin(AbstractPlugin):
             return
         stage = pl.process.map(self.stage_parse_code_view, blob_results, workers=4)
         stage = pl.process.map(self.stage_process_pdb, stage, workers=self.max_workers, maxsize=self.max_workers)
+        failed = 0
         for ret in stage:
+            if isinstance(ret, NoSymbolsError):
+                self.logger.warning("No symbols: %s", ret)
+                continue
             if isinstance(ret, BaseException):
+                failed += 1
                 self.logger.error("Failed to process PDB: %s: %s", type(ret).__name__, ret)
                 continue
             blob_hash, pdb_name, tmp_file_path = ret
@@ -397,6 +406,9 @@ class SymbolsPlugin(AbstractPlugin):
             finally:
                 with suppress(FileNotFoundError):
                     os.remove(tmp_file_path)
+        if failed:
+            # the run must not be recorded, so that the next one retries
+            raise RuntimeError(f"Failed to process {failed} PDB(s) for commit {commit.hash}")
 
     @return_exceptions
     def stage_parse_code_view(self, blob_result: Tuple[PurePath, str]) -> Optional[Tuple[str, int, str]]:
@@ -405,7 +417,7 @@ class SymbolsPlugin(AbstractPlugin):
         with self.downloaded_file(blob_hash) as local_file:
             ret = parse_code_view(local_file)
             if not ret:
-                raise ValueError("No CodeView found")
+                raise NoSymbolsError(f"No CodeView found in {blob_result[0]}")
             guid, age, pdb_name = ret
             self.logger.info("Path: %s - PDB: %s - GUID: %s (%s)", blob_result[0], pdb_name, guid, age)
             return blob_hash, *ret
@@ -415,6 +427,8 @@ class SymbolsPlugin(AbstractPlugin):
         blob_hash, guid, age, pdb_name = arg
         try:
             location = retrieve_pdb(guid, age, pdb_name)
+        except NoSymbolsError:
+            raise
         except Exception as e:
             self.logger.error("Failed to retrieve PDB for blob %s: %s", blob_hash, e)
             raise ValueError(f"Failed to retrieve PDB {pdb_name} on {blob_hash}") from e

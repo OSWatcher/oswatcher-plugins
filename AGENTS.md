@@ -73,5 +73,7 @@ See [merkle-pattern.md](docs/explanation/merkle-pattern.md),
   `filetype`, `winreg` and `symbols`. `SYMBOLS`, `linux_symbols` and `syscalls` run but are never
   recorded, so they run again every time.
 - `AbstractPlugin` creates its `Neogit()` client at import. Set `NEOGIT_*` before importing `plugins`.
-- Failures inside `symbols` and `linux_symbols` are logged per file and the run continues. A finished
-  run is not proof that data was written.
+- `symbols` continues after a failed file, then raises, so the run is not recorded and can be retried. A
+  PDB missing from the symbol server (404) is only a warning.
+- Failures inside `linux_symbols` are logged per file and the run continues. A finished run is not proof
+  that data was written.
