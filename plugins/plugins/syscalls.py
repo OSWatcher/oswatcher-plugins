@@ -62,6 +62,9 @@ class SyscallsPlugin(AbstractPlugin):
             + ", ".join(f"{k.filename} ({k.architecture})" for k in kernel_info_list)
         )
 
+        # syscalls are read from the upstream tag: one kernel per version is enough
+        kernel_info_list = list({k.version: k for k in kernel_info_list}.values())
+
         # Extract syscalls from Linux kernel repository
         syscall_data = self._extract_syscalls_from_repo(kernel_info_list)
 
