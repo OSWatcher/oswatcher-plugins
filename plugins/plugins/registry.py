@@ -17,8 +17,8 @@ from regipy import NKRecord, RegistryHive, Subkey, Value
 
 from plugins.types import AbstractPlugin, UniqueConstraint
 
-"""Directory path to system-wide hives files"""
-S32_CONFIG = PurePath("/Windows/System32/config")
+"""Directory paths to system-wide hives files (Windows NT and 2000 use WINNT)"""
+S32_CONFIG_DIRS = (PurePath("/Windows/System32/config"), PurePath("/WINNT/System32/config"))
 
 """HKEY_LOCAL_MACHINE root key path"""
 HKLM = PurePath("HKEY_LOCAL_MACHINE")
@@ -27,21 +27,25 @@ HKU = PurePath("HKEY_USERS")
 """registry key name of the BCD mount point in HKLM"""
 BCD_MOUNT_NAME = "BCD00000000"
 
-"""Mapping from filepath to corresponding registry hive
-We use PureWindowsPath for case insensitive matching"""
-HIVE_MAPPING: Dict[PurePath, PurePath] = {
+"""Mapping from filename in the system-wide hives directory to corresponding registry hive"""
+SYSTEM_HIVES: Dict[str, PurePath] = {
     # HKLM hives
-    S32_CONFIG / "SAM": HKLM / "SAM",
-    S32_CONFIG / "SECURITY": HKLM / "SECURITY",
-    S32_CONFIG / "SOFTWARE": HKLM / "SOFTWARE",
-    S32_CONFIG / "SYSTEM": HKLM / "SYSTEM",
+    "SAM": HKLM / "SAM",
+    "SECURITY": HKLM / "SECURITY",
+    "SOFTWARE": HKLM / "SOFTWARE",
+    "SYSTEM": HKLM / "SYSTEM",
+    # HKEY_USERS hives
+    "DEFAULT": HKU / ".Default",
+}
+
+"""Mapping from filepath to corresponding registry hive. Paths are matched ignoring case"""
+HIVE_MAPPING: Dict[PurePath, PurePath] = {
+    **{config_dir / name: hive for config_dir in S32_CONFIG_DIRS for name, hive in SYSTEM_HIVES.items()},
     # BCD
     #    Bios boot
-    PurePath("/boot/BCD"): HKLM / BCD_MOUNT_NAME,
+    PurePath("/Boot/BCD"): HKLM / BCD_MOUNT_NAME,
     #    EFI boot
     PurePath("/EFI/Microsoft/Boot/BCD"): HKLM / BCD_MOUNT_NAME,
-    # HKEY_USERS hives
-    S32_CONFIG / "DEFAULT": HKU / ".Default",
 }
 
 
@@ -139,7 +143,7 @@ class WinRegistryPlugin(AbstractPlugin):
         failed = []
         for hive_path, root_hive in HIVE_MAPPING.items():
             try:
-                blob = fs.get_blob_at_path(hive_path)
+                blob = self.get_blob_ignoring_case(fs, hive_path)
                 with self.downloaded_file(blob.hash) as hive_local_path:
                     self.logger.info("Dumping %s", hive_path)
                     node = self.dump_hive(hive_path, hive_local_path, root_hive)
@@ -153,6 +157,24 @@ class WinRegistryPlugin(AbstractPlugin):
                 failed.append(str(hive_path))
         if failed:
             raise RuntimeError(f"Failed to dump {len(failed)} hive(s): {', '.join(failed)}")
+
+    def get_blob_ignoring_case(self, fs: Tree, path: PurePath) -> Blob:
+        """Tree.get_blob_at_path, matching names like Windows does"""
+        query = """
+        MATCH (p:Tree {hash: $parent_hash})-[r:HAS_CHILD_TREE|HAS_CHILD_BLOB]->(c)
+        WHERE toLower(r.name) = toLower($name)
+        RETURN c
+        """
+        parent_hash = fs.hash
+        for name in path.parts[1:]:
+            rows, _ = self.neogit.db.cypher_query(query, {"parent_hash": parent_hash, "name": name})
+            if not rows:
+                raise FileNotFoundError(f"Child not found: {name}")
+            child = rows[0][0]
+            parent_hash = child["hash"]
+        if "Blob" not in child.labels:
+            raise FileNotFoundError(f"Path is not a blob: {path}")
+        return Blob.inflate(child)
 
     def dump_hive(self, hive_win_path: PurePath, hive_local_path: Path, root_hive: PurePath):
         """Dump a Windows registry hive

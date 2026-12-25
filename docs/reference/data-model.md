@@ -164,7 +164,7 @@ Represents a Windows Registry value.
 
 ### Hive File Mapping
 
-The plugin processes hive files at these Windows paths:
+The plugin processes hive files at these Windows paths, ignoring case (`/WINNT` is also searched instead of `/Windows`):
 
 | Windows Path | Registry Root |
 |--------------|---------------|
@@ -173,7 +173,7 @@ The plugin processes hive files at these Windows paths:
 | `/Windows/System32/config/SOFTWARE` | `HKEY_LOCAL_MACHINE\SOFTWARE` |
 | `/Windows/System32/config/SYSTEM` | `HKEY_LOCAL_MACHINE\SYSTEM` |
 | `/Windows/System32/config/DEFAULT` | `HKEY_USERS\.Default` |
-| `/boot/BCD` or `/EFI/Microsoft/Boot/BCD` | `HKEY_LOCAL_MACHINE\BCD00000000` |
+| `/Boot/BCD` or `/EFI/Microsoft/Boot/BCD` | `HKEY_LOCAL_MACHINE\BCD00000000` |
 
 ---
 
