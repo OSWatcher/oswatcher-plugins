@@ -28,7 +28,7 @@ from volatility3.framework.contexts import Context
 from volatility3.framework.symbols.windows.pdbconv import PdbReader, PdbRetreiver
 
 from plugins.plugins.symbols_repository import SymbolsRepository
-from plugins.plugins.symbols_service import filter_valid_filenames, parse_symbols_from_json
+from plugins.plugins.symbols_service import filter_valid_filenames, parse_symbols_from_json, stabilize_anonymous_types
 from plugins.types import AbstractPlugin, UniqueConstraint
 
 
@@ -432,6 +432,7 @@ class SymbolsPlugin(AbstractPlugin):
 
     def parse_pdb_json(self, blob_hash: str, pdb_name: str, j_pdb: Dict):
         self.logger.debug("PDB: %s - Parsing JSON", pdb_name)
+        j_pdb = stabilize_anonymous_types(j_pdb)
         count_enum = self.parse_users_types(blob_hash, j_pdb["enums"])
         count_syms = self.insert_symbols(blob_hash, j_pdb["symbols"])
         count_types = self.parse_users_types(blob_hash, j_pdb["user_types"])

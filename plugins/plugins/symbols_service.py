@@ -3,9 +3,15 @@
 
 """Pure functions for symbols plugin business logic."""
 
+import functools
 import hashlib
+import json
+import re
 from pathlib import PurePath
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
+
+# volatility names anonymous types after their index in the PDB, which changes with every build
+ANONYMOUS_TYPE_PATTERN = re.compile(r"__(?:unnamed|anonymous)_[0-9a-f]+")
 
 
 def filter_valid_filenames(
@@ -23,6 +29,44 @@ def filter_valid_filenames(
         Filtered list of (path, blob_hash) tuples
     """
     return [(path, blob_hash) for path, blob_hash in blob_results if path.name in allowed_filenames]
+
+
+def stabilize_anonymous_types(j_pdb: Dict) -> Dict:
+    """Rename the anonymous types of a PDB JSON after their content.
+
+    An unchanged type gets the same name in every build, so the types using it keep the same hash.
+
+    Args:
+        j_pdb: PDB JSON in volatility3 format
+
+    Returns:
+        Copy of j_pdb with "enums" and "user_types" renamed, definitions and references
+    """
+    types = {**j_pdb["enums"], **j_pdb["user_types"]}
+
+    @functools.lru_cache(maxsize=None)
+    def stable_name(name: str) -> str:
+        if name not in types or not ANONYMOUS_TYPE_PATTERN.fullmatch(name):
+            return name
+        content = json.dumps(rename_references(types[name]), sort_keys=True)
+        return f"__unnamed_{hashlib.sha1(content.encode()).hexdigest()[:16]}"
+
+    def rename_references(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                # a type reference: {"kind": "struct", "name": "__unnamed_1463"}
+                k: stable_name(v) if k == "name" and isinstance(v, str) else rename_references(v)
+                for k, v in value.items()
+            }
+        return value
+
+    return {
+        **j_pdb,
+        **{
+            section: {stable_name(name): rename_references(data) for name, data in j_pdb[section].items()}
+            for section in ("enums", "user_types")
+        },
+    }
 
 
 def parse_symbols_from_json(symbols_dict: Dict) -> List[Dict[str, str]]:
