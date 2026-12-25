@@ -141,8 +141,8 @@ def test_find_kernel_versions_ignores_non_kernel_files(make_linux_fs, mock_plugi
 
 
 @pytest.mark.integration
-def test_find_kernel_versions_deduplicates(make_linux_fs, mock_plugin):
-    """find_kernel_versions should deduplicate same kernel versions."""
+def test_find_kernel_versions_keeps_all_builds(make_linux_fs, mock_plugin):
+    """find_kernel_versions should return every build of the same kernel version."""
     boot = MerkleNode(
         hash=make_hash("boot"),
         label=MerkleLabel.Tree,
@@ -158,9 +158,11 @@ def test_find_kernel_versions_deduplicates(make_linux_fs, mock_plugin):
     boot_tree = get_boot_directory(commit.filesystem[0])
     kernel_infos = find_kernel_versions(boot_tree, mock_plugin)
 
-    # All three are v5.15, should deduplicate to one
-    assert len(kernel_infos) == 1
-    assert kernel_infos[0].version == "v5.15"
+    assert [(k.version, k.filename) for k in kernel_infos] == [
+        ("v5.15", "vmlinuz-5.15.0-91-generic"),
+        ("v5.15", "vmlinuz-5.15.0-92-generic"),
+        ("v5.15", "vmlinuz-5.15.1-generic"),
+    ]
 
 
 @pytest.mark.integration

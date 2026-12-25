@@ -81,12 +81,11 @@ def find_kernel_versions(boot: Tree, plugin: "AbstractPlugin") -> List[KernelInf
         plugin: Plugin instance (for downloading blobs)
 
     Returns:
-        Sorted list of unique kernel information (version, hash, filename, architecture)
+        Sorted list of kernel information (version, hash, filename, architecture), one entry per kernel file
     """
     from plugins.syscalls.kernel_parser import parse_kernel_version
 
     kernel_infos = []
-    seen_versions = set()
 
     for name, child in boot.iter_children():
         if not isinstance(child, Blob) or not name.startswith("vmlinuz-"):
@@ -94,10 +93,6 @@ def find_kernel_versions(boot: Tree, plugin: "AbstractPlugin") -> List[KernelInf
 
         try:
             version = parse_kernel_version(name)
-
-            # Skip duplicate versions (multiple builds of same version)
-            if version in seen_versions:
-                continue
 
             # Download blob and detect architecture
             with plugin.downloaded_file(child.hash) as vmlinuz_path:
@@ -114,11 +109,10 @@ def find_kernel_versions(boot: Tree, plugin: "AbstractPlugin") -> List[KernelInf
                 architecture=architecture,
             )
             kernel_infos.append(kernel_info)
-            seen_versions.add(version)
 
         except ValueError:
             # Skip files that don't parse as valid kernel versions
             continue
 
     # Sort by version for deterministic ordering
-    return sorted(kernel_infos, key=lambda k: k.version)
+    return sorted(kernel_infos, key=lambda k: (k.version, k.filename))
