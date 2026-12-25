@@ -27,11 +27,23 @@ import requests
 
 if TYPE_CHECKING:
     from neogit.model.merkle import Tree
+    from neogit.service import Neogit
 
 
 # Pattern: vmlinuz-{major}.{minor}.{patch}-{build}-{flavor}
 # Example: vmlinuz-6.8.0-45-generic -> ("6.8.0", "45", "generic")
 KERNEL_VERSION_PARTS_PATTERN = re.compile(r"^vmlinuz-(\d+\.\d+\.\d+)-(\d+)-(.+)$")
+
+# Kernel version of an image package in a Packages index
+IMAGE_PACKAGE_PATTERN = re.compile(r"^Package: linux-image-(?:unsigned-)?(\d+\.\d+\.\d+)-", re.MULTILINE)
+
+# Files holding the release codename, by order of preference.
+# /etc/os-release is a symlink since 14.10, and releases before 16.04 only have the codename in lsb-release
+CODENAME_SOURCES = (
+    (PurePath("/usr/lib/os-release"), "VERSION_CODENAME="),
+    (PurePath("/etc/os-release"), "VERSION_CODENAME="),
+    (PurePath("/etc/lsb-release"), "DISTRIB_CODENAME="),
+)
 
 
 def parse_kernel_version_parts(filename: str) -> Tuple[str, str, str]:
@@ -120,7 +132,7 @@ def resolve_ddeb_url_from_packages(
     build: str,
     flavor: str,
     arch: str,
-    codename: Optional[str],
+    codename: str,
     timeout: int = 30,
 ) -> Optional[str]:
     """Resolve exact ddeb URL by scanning ddebs Packages indexes.
@@ -129,47 +141,48 @@ def resolve_ddeb_url_from_packages(
     the actual vmlinux with DWARF debug info. The signed variant
     is a stub with no debug symbols.
 
-    Searches the provided codename's suites first. If no codename is
-    given, falls back to a list of known LTS/current releases.
+    Only searches the suites of the given codename: another release can ship
+    a different build under the same package name (e.g. 6.8.0-124-generic in
+    noble and in jammy's HWE stack).
     """
     package_name = f"linux-image-unsigned-{kernel_version}-{build}-{flavor}-dbgsym"
     base_url = "http://ddebs.ubuntu.com"
 
-    # Determine which codenames to search
-    if codename:
-        codenames = [codename]
-    else:
-        codenames = ["noble", "jammy", "focal"]
+    # Kernel versions the release was published with. Any other version is a HWE kernel
+    release_versions: List[str] = []
 
-    for release in codenames:
-        for suite in [release, f"{release}-updates", f"{release}-proposed"]:
-            for index_name in ["Packages.xz", "Packages.gz"]:
-                index_url = f"{base_url}/dists/{suite}/main/binary-{arch}/{index_name}"
-                try:
-                    response = requests.get(index_url, timeout=timeout)
-                    response.raise_for_status()
-                except requests.RequestException:
-                    continue
+    for suite in [codename, f"{codename}-updates", f"{codename}-proposed"]:
+        for index_name in ["Packages.xz", "Packages.gz"]:
+            index_url = f"{base_url}/dists/{suite}/main/binary-{arch}/{index_name}"
+            try:
+                response = requests.get(index_url, timeout=timeout)
+                response.raise_for_status()
+            except requests.RequestException:
+                continue
 
-                try:
-                    if index_name.endswith(".xz"):
-                        content = lzma.decompress(response.content).decode("utf-8", errors="replace")
-                    elif index_name.endswith(".gz"):
-                        content = gzip.decompress(response.content).decode("utf-8", errors="replace")
-                    else:
-                        content = response.text
-                except (lzma.LZMAError, gzip.BadGzipFile, UnicodeDecodeError):
-                    continue
+            try:
+                if index_name.endswith(".xz"):
+                    content = lzma.decompress(response.content).decode("utf-8", errors="replace")
+                elif index_name.endswith(".gz"):
+                    content = gzip.decompress(response.content).decode("utf-8", errors="replace")
+                else:
+                    content = response.text
+            except (lzma.LZMAError, gzip.BadGzipFile, UnicodeDecodeError):
+                continue
 
-                filename = _parse_packages_index_for_filename(content, [package_name], arch)
-                if filename:
-                    return f"{base_url}/{filename.lstrip('/')}"
-                # Successfully parsed this index; skip other compression variants
-                break
+            filename = _parse_packages_index_for_filename(content, [package_name], arch)
+            if filename:
+                return f"{base_url}/{filename.lstrip('/')}"
+            if suite == codename:
+                release_versions = IMAGE_PACKAGE_PATTERN.findall(content)
+            # Successfully parsed this index; skip other compression variants
+            break
 
     # Fallback: scan pool directory listing directly.
     major_minor = ".".join(kernel_version.split(".")[:2])
-    return _resolve_ddeb_url_from_pool_listing(kernel_version, build, flavor, arch, major_minor, timeout)
+    is_hwe = bool(release_versions) and kernel_version not in release_versions
+    pool = f"linux-hwe-{major_minor}" if is_hwe else "linux"
+    return _resolve_ddeb_url_from_pool_listing(kernel_version, build, flavor, arch, pool, timeout)
 
 
 def _resolve_ddeb_url_from_pool_listing(
@@ -177,56 +190,51 @@ def _resolve_ddeb_url_from_pool_listing(
     build: str,
     flavor: str,
     arch: str,
-    major_minor: str,
+    pool: str,
     timeout: int = 30,
 ) -> Optional[str]:
     """Resolve ddeb URL by matching filenames in the pool directory listing.
 
-    Searches both the main linux pool and HWE-specific pool directories.
     Only looks for unsigned dbgsym packages.
     """
-    pool_urls = [
-        "http://ddebs.ubuntu.com/pool/main/l/linux/",
-        f"http://ddebs.ubuntu.com/pool/main/l/linux-hwe-{major_minor}/",
-    ]
+    pool_url = f"http://ddebs.ubuntu.com/pool/main/l/{pool}/"
     prefix = f"linux-image-unsigned-{kernel_version}-{build}-{flavor}-dbgsym_"
 
-    for pool_url in pool_urls:
-        try:
-            response = requests.get(pool_url, timeout=timeout)
-            response.raise_for_status()
-        except requests.RequestException:
-            continue
+    try:
+        response = requests.get(pool_url, timeout=timeout)
+        response.raise_for_status()
+    except requests.RequestException:
+        return None
 
-        pattern = rf'href="({re.escape(prefix)}[^"]*_{re.escape(arch)}\.ddeb)"'
-        matches = re.findall(pattern, response.text)
+    pattern = rf'href="({re.escape(prefix)}[^"]*_{re.escape(arch)}\.ddeb)"'
+    matches = re.findall(pattern, response.text)
+    if not matches:
+        return None
 
-        if matches:
-            # Keep deterministic behavior and prefer highest lexical revision.
-            filename = sorted(set(matches))[-1]
-            return f"{pool_url}{filename}"
-
-    return None
+    # Keep deterministic behavior and prefer highest lexical revision.
+    filename = sorted(set(matches))[-1]
+    return f"{pool_url}{filename}"
 
 
-def detect_ubuntu_codename(root_tree: "Tree") -> Optional[str]:
-    """Extract Ubuntu codename from /etc/os-release in filesystem.
+def detect_ubuntu_codename(root_tree: "Tree", neogit: "Neogit") -> Optional[str]:
+    """Extract Ubuntu codename from the release files in filesystem.
 
     Args:
         root_tree: Root filesystem tree
+        neogit: Neogit service, to download the release files
 
     Returns:
         Ubuntu codename like "noble", "jammy", or None if not found
     """
-    try:
-        os_release = root_tree.get_child_at_path(PurePath("/etc/os-release"))
-        if hasattr(os_release, "content"):
-            content = os_release.content.decode("utf-8", errors="replace")
-            for line in content.splitlines():
-                if line.startswith("VERSION_CODENAME="):
-                    return line.split("=", 1)[1].strip().strip('"')
-    except (FileNotFoundError, AttributeError):
-        pass
+    for path, key in CODENAME_SOURCES:
+        try:
+            blob = root_tree.get_blob_at_path(path)
+        except FileNotFoundError:
+            continue
+        content = b"".join(neogit.download_object_as_stream(blob.hash)).decode("utf-8", errors="replace")
+        for line in content.splitlines():
+            if line.startswith(key):
+                return line.removeprefix(key).strip().strip('"')
     return None
 
 

@@ -16,7 +16,7 @@ Run all tests:
 
 import json
 import lzma
-from pathlib import Path
+from pathlib import Path, PurePath
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,6 +25,7 @@ import requests
 from plugins.plugins.linux_symbols_service import (
     _parse_packages_index_for_filename,
     construct_ddeb_url,
+    detect_ubuntu_codename,
     extract_vmlinux_from_ddeb,
     parse_kernel_version_parts,
     parse_symbols_for_neo4j,
@@ -140,6 +141,42 @@ class TestParseSymbolsForNeo4j:
         assert result == []
 
 
+class TestDetectUbuntuCodename:
+    """Unit tests for detect_ubuntu_codename (no network)."""
+
+    @pytest.mark.parametrize(
+        "files,expected",
+        [
+            # /etc/os-release is a symlink: neogit stores its target as content
+            (
+                {
+                    "/etc/os-release": b"../usr/lib/os-release",
+                    "/usr/lib/os-release": b'NAME="Ubuntu"\nVERSION_CODENAME=jammy\n',
+                },
+                "jammy",
+            ),
+            (
+                {
+                    "/etc/os-release": b'VERSION="14.04.5 LTS, Trusty Tahr"\n',
+                    "/etc/lsb-release": b"DISTRIB_ID=Ubuntu\nDISTRIB_CODENAME=trusty\n",
+                },
+                "trusty",
+            ),
+            ({}, None),
+        ],
+    )
+    def test_reads_release_files(self, files, expected):
+        def get_blob_at_path(path: PurePath):
+            if str(path) not in files:
+                raise FileNotFoundError(path)
+            return MagicMock(spec=["hash"], hash=str(path))
+
+        root_tree = MagicMock(get_blob_at_path=get_blob_at_path)
+        neogit = MagicMock(download_object_as_stream=lambda path: iter([files[path]]))
+
+        assert detect_ubuntu_codename(root_tree, neogit) == expected
+
+
 class TestResolveDdebUrlFromPackages:
     """Unit tests for package index based ddeb URL resolution."""
 
@@ -207,30 +244,27 @@ Filename: pool/main/l/linux/linux-image-unsigned-6.14.0-37-generic-dbgsym_6.14.0
         assert "ddebs.ubuntu.com/pool/main/l/linux/" in url
         assert url.endswith("linux-image-unsigned-6.14.0-37-generic-dbgsym_6.14.0-37.41_amd64.ddeb")
 
-    def test_resolve_ddeb_url_from_packages_without_codename(self):
-        packages = """
-Package: linux-image-unsigned-6.14.0-37-generic-dbgsym
-Architecture: amd64
-Filename: pool/main/l/linux-hwe-6.14/linux-image-unsigned-6.14.0-37-generic-dbgsym_6.14.0-37.37~24.04.1_amd64.ddeb
-
-""".strip()
+    def test_pool_fallback_ignores_other_release_build(self):
+        """jammy's 6.8.0 is a HWE kernel: the package in the main pool is noble's build."""
+        jammy_index = "Package: linux-image-unsigned-5.15.0-25-generic-dbgsym\nArchitecture: amd64\n"
+        name = "linux-image-unsigned-6.8.0-135-generic-dbgsym_6.8.0-135.135"
+        pools = {"linux": f"{name}_amd64.ddeb", "linux-hwe-6.8": f"{name}~22.04.1_amd64.ddeb"}
 
         def fake_get(url, timeout):
-            if url.endswith("/noble-updates/main/binary-amd64/Packages.xz"):
-                response = MagicMock()
-                response.content = lzma.compress(packages.encode("utf-8"))
-                response.raise_for_status.return_value = None
-                return response
             response = MagicMock()
-            response.raise_for_status.side_effect = requests.HTTPError("404")
+            pool = url.rstrip("/").rsplit("/", 1)[1]
+            if url.endswith("/jammy/main/binary-amd64/Packages.xz"):
+                response.content = lzma.compress(jammy_index.encode())
+            elif pool in pools:
+                response.text = f'<a href="{pools[pool]}">file</a>'
+            else:
+                response.raise_for_status.side_effect = requests.HTTPError("404")
             return response
 
         with patch("plugins.plugins.linux_symbols_service.requests.get", side_effect=fake_get):
-            url = resolve_ddeb_url_from_packages("6.14.0", "37", "generic", "amd64", None)
+            url = resolve_ddeb_url_from_packages("6.8.0", "135", "generic", "amd64", "jammy")
 
-        assert url is not None
-        assert "linux-hwe-6.14" in url
-        assert url.endswith("linux-image-unsigned-6.14.0-37-generic-dbgsym_6.14.0-37.37~24.04.1_amd64.ddeb")
+        assert url == f"http://ddebs.ubuntu.com/pool/main/l/linux-hwe-6.8/{name}~22.04.1_amd64.ddeb"
 
     def test_resolve_ddeb_url_from_pool_listing_fallback(self):
         html_listing = """

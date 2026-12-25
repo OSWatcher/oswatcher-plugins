@@ -107,11 +107,11 @@ class LinuxSymbolsPlugin(AbstractPlugin):
             self.logger.info("No /boot directory found, skipping Linux symbol extraction")
             return
 
-        codename = detect_ubuntu_codename(root_tree)
-        if codename:
-            self.logger.info(f"Detected Ubuntu codename: {codename}")
-        else:
-            self.logger.warning("Could not detect Ubuntu codename from /etc/os-release")
+        codename = detect_ubuntu_codename(root_tree, self.neogit)
+        if not codename:
+            self.logger.warning("Could not detect Ubuntu codename, skipping Linux symbol extraction")
+            return
+        self.logger.info(f"Detected Ubuntu codename: {codename}")
 
         # Find kernel versions from vmlinuz files
         kernel_info_list = find_kernel_versions(boot_tree, self)
@@ -133,7 +133,7 @@ class LinuxSymbolsPlugin(AbstractPlugin):
 
         self.logger.info(f"Linux symbol extraction complete for commit {commit.hash}")
 
-    def _process_kernel(self, kernel_info: KernelInfo, codename: Optional[str]):
+    def _process_kernel(self, kernel_info: KernelInfo, codename: str):
         """Process a single kernel: download debug symbols and extract info.
 
         Args:
