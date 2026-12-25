@@ -230,3 +230,15 @@ class TestStabilizeAnonymousTypes:
         second = stabilize_anonymous_types(self.make_pdb("__unnamed_1", "__unnamed_2", "__unnamed_3", inner_size=8))
 
         assert first["user_types"]["_VACB"] != second["user_types"]["_VACB"]
+
+    def test_field_order_is_part_of_the_name(self):
+        """Should not merge types whose struct hashes differ."""
+        fields = {name: {"offset": 0, "type": {"kind": "base", "name": "int"}} for name in ("a", "b")}
+        unions = {
+            "__unnamed_1": {"kind": "union", "size": 4, "fields": fields},
+            "__unnamed_2": {"kind": "union", "size": 4, "fields": dict(reversed(fields.items()))},
+        }
+
+        result = stabilize_anonymous_types({"enums": {}, "user_types": unions})
+
+        assert len(result["user_types"]) == 2

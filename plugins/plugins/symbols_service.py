@@ -48,7 +48,8 @@ def stabilize_anonymous_types(j_pdb: Dict) -> Dict:
     def stable_name(name: str) -> str:
         if name not in types or not ANONYMOUS_TYPE_PATTERN.fullmatch(name):
             return name
-        content = json.dumps(rename_references(types[name]), sort_keys=True)
+        # keep the field order: the struct hash depends on it too
+        content = json.dumps(rename_references(types[name]))
         return f"__unnamed_{hashlib.sha1(content.encode()).hexdigest()[:16]}"
 
     def rename_references(value: Any) -> Any:
