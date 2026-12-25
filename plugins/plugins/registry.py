@@ -14,6 +14,8 @@ from neogit.core.visitor import VisitedNode
 from neogit.model.merkle import Blob
 from neogit.model.neo import Commit, Tree
 from regipy import NKRecord, RegistryHive, Subkey, Value
+from regipy.registry import VKRecord
+from regipy.utils import MAX_LEN
 
 from plugins.types import AbstractPlugin, UniqueConstraint
 
@@ -49,6 +51,32 @@ HIVE_MAPPING: Dict[PurePath, PurePath] = {
 }
 
 
+"""Set in the data size of a value whose data is stored inline"""
+INLINE_DATA_FLAG = 0x80000000
+"""REG_DWORD and REG_QWORD"""
+INTEGER_TYPES = (4, 11)
+
+regipy_read_value = NKRecord.read_value
+
+
+def read_value(vk, stream) -> VKRecord:
+    """NKRecord.read_value, fixed for inline data
+
+    Data of 4 bytes or less is stored in the data_offset field itself, but regipy uses it as an offset in the hive.
+    """
+    if vk.data_size < INLINE_DATA_FLAG:
+        return regipy_read_value(vk, stream)
+    size = vk.data_size - INLINE_DATA_FLAG
+    data = vk.data_offset.to_bytes(4, "little")[:size]
+    if int(vk.data_type) & 0xFFFF not in INTEGER_TYPES:
+        # without the flag, regipy decodes the data we return instead of using data_offset as the value
+        vk.data_size = size
+    return VKRecord(value_type=vk.data_type, value_type_str=str(vk.data_type), value=data, size=size)
+
+
+NKRecord.read_value = staticmethod(read_value)
+
+
 @define(auto_attribs=True)
 class CommonWinRegNode(Node):
     path: PurePath = field()
@@ -82,7 +110,9 @@ class WinRegKeyNode(CommonWinRegNode):
     def iter_child_nodes(self) -> Iterator[Node]:
         for sub_key in self.key.iter_subkeys():
             yield WinRegKeyNode(self.fullpath, sub_key)
-        for value in self.key.iter_values():
+        for value in self.key.iter_values(trim_values=False):
+            if isinstance(value.value, bytes):
+                value.value = value.value.hex()
             yield WinRegValueNode(self.fullpath, value)
 
 
@@ -100,6 +130,9 @@ class WinRegMerkleVisitor(MerkleVisitor):
 
     def visit_WinRegValueNode(self, node: WinRegValueNode, hash_obj: hashlib._Hash, *args, **kwargs) -> VisitedNode:
         hash_obj.update(f"{node.value.name}{node.value.value}{node.value.value_type}".encode())
+        # the hash covers the full value, but only the beginning is stored
+        if isinstance(node.value.value, str):
+            node.value.value = node.value.value[:MAX_LEN]
         merkle_node = WinRegValueMerkleNode(  # type: ignore[call-arg]
             hash=hash_obj.hexdigest(), label=MerkleLabel.Blob, value=node.value
         )
