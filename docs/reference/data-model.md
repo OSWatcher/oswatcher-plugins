@@ -28,7 +28,6 @@ graph TD
         Blob --> |HAS_SYMBOL| Symbol
         Blob --> |HAS_STRUCT| Struct
         Struct --> |HAS_FIELD| StructField
-        DataType --> |HAS_DATA_TYPE| DataType
     end
 ```
 
@@ -186,7 +185,6 @@ graph TD
     Blob -->|"HAS_SYMBOL {name}"| Symbol
     Blob -->|"HAS_STRUCT {name}"| Struct
     Struct -->|"HAS_FIELD {name}"| StructField
-    DataType -->|HAS_DATA_TYPE| DataType2[DataType]
 ```
 
 ### Symbol
@@ -218,38 +216,13 @@ Represents a field within a struct or union.
 | `offset` | integer | - | Byte offset within parent struct |
 | `data_type` | string | - | JSON-encoded type information |
 
-### DataType
+#### JSON Representation by Type Case
 
-Represents a data type used for complex/nested types. DataType nodes are created separately from the fields that reference them, primarily for Merkle hash computation and type deduplication.
-
-**Important**: Type information is stored in TWO ways:
-1. **In StructField.data_type**: Complete type hierarchy as JSON string (directly queryable)
-2. **As DataType nodes**: Separate graph nodes with HAS_DATA_TYPE relationships (for deduplication)
-
-Currently, there is **no direct relationship** between StructField nodes and DataType nodes. See [Type Storage Architecture](#type-storage-architecture) below for details.
-
-#### Common Properties
-
-All DataType nodes have these properties:
-
-| Property | Type | Constraints | Description |
-|----------|------|-------------|-------------|
-| `hash` | string | UNIQUE | Merkle hash of the type definition |
-| `type` | string | - | Kind: `Base`, `Pointer`, `Function`, `Enum`, `Array`, `Struct`, `Union`, `Bitfield` |
-
-Additional properties are set depending on the `type` value:
-
-#### Properties by Type Case
+The `data_type` property holds the complete type hierarchy as a JSON string.
 
 ##### 1. Base Types
 Primitive C types like `int`, `unsigned long`, `void`, `char`, etc.
 
-**Neo4j Properties:**
-- `hash`: Merkle hash
-- `type`: `"Base"`
-- `name`: Type name (e.g., `"unsigned long"`, `"int"`, `"void"`)
-
-**JSON Representation** (in StructField.data_type):
 ```json
 {
   "kind": "Base",
@@ -257,26 +230,9 @@ Primitive C types like `int`, `unsigned long`, `void`, `char`, etc.
 }
 ```
 
-**Example Node:**
-```cypher
-(:DataType {
-  hash: "a1b2c3d4...",
-  type: "Base",
-  name: "unsigned long"
-})
-```
-
 ##### 2. Pointer Types
 Pointers to other types (e.g., `void*`, `struct FOO*`).
 
-**Neo4j Properties:**
-- `hash`: Merkle hash
-- `type`: `"Pointer"`
-
-**Relationships:**
-- `HAS_DATA_TYPE` → DataType (the pointed-to type)
-
-**JSON Representation:**
 ```json
 {
   "kind": "Pointer",
@@ -287,25 +243,9 @@ Pointers to other types (e.g., `void*`, `struct FOO*`).
 }
 ```
 
-**Example Nodes:**
-```cypher
-(:DataType {hash: "ptr123...", type: "Pointer"})
-  -[:HAS_DATA_TYPE]->
-(:DataType {hash: "base456...", type: "Base", name: "void"})
-```
-
 ##### 3. Array Types
 Fixed-size arrays (e.g., `int[10]`, `char[256]`).
 
-**Neo4j Properties:**
-- `hash`: Merkle hash
-- `type`: `"Array"`
-- `array_counter`: Number of elements (integer)
-
-**Relationships:**
-- `HAS_DATA_TYPE` → DataType (the element type)
-
-**JSON Representation:**
 ```json
 {
   "kind": "Array",
@@ -317,26 +257,9 @@ Fixed-size arrays (e.g., `int[10]`, `char[256]`).
 }
 ```
 
-**Example Nodes:**
-```cypher
-(:DataType {hash: "arr789...", type: "Array", array_counter: 10})
-  -[:HAS_DATA_TYPE]->
-(:DataType {hash: "base456...", type: "Base", name: "int"})
-```
-
 ##### 4. Bitfield Types
 Bitfields within structs (e.g., `unsigned int flags : 3`).
 
-**Neo4j Properties:**
-- `hash`: Merkle hash
-- `type`: `"Bitfield"`
-- `bit_length`: Number of bits (integer)
-- `bit_position`: Starting bit position (integer)
-
-**Relationships:**
-- `HAS_DATA_TYPE` → DataType (the underlying integer type)
-
-**JSON Representation:**
 ```json
 {
   "kind": "Bitfield",
@@ -349,27 +272,9 @@ Bitfields within structs (e.g., `unsigned int flags : 3`).
 }
 ```
 
-**Example Nodes:**
-```cypher
-(:DataType {
-  hash: "bit987...",
-  type: "Bitfield",
-  bit_length: 3,
-  bit_position: 5
-})
-  -[:HAS_DATA_TYPE]->
-(:DataType {hash: "base654...", type: "Base", name: "unsigned int"})
-```
-
 ##### 5. Struct/Union/Enum References
 References to user-defined types.
 
-**Neo4j Properties:**
-- `hash`: Merkle hash
-- `type`: `"Struct"`, `"Union"`, or `"Enum"`
-- `name`: Type name (e.g., `"_LINKED_LIST"`, `"_LARGE_INTEGER"`)
-
-**JSON Representation:**
 ```json
 {
   "kind": "Struct",
@@ -377,77 +282,16 @@ References to user-defined types.
 }
 ```
 
-**Example Node:**
-```cypher
-(:DataType {
-  hash: "struct321...",
-  type: "Struct",
-  name: "_LINKED_LIST"
-})
-```
-
 **Note:** This references the struct definition but does NOT create a relationship to the corresponding Struct node.
 
 ##### 6. Function Types
 Function pointer types.
 
-**Neo4j Properties:**
-- `hash`: Merkle hash
-- `type`: `"Function"`
-- `name`: `"function"` (always this value)
-
-**JSON Representation:**
 ```json
 {
   "kind": "Function"
 }
 ```
-
-**Example Node:**
-```cypher
-(:DataType {
-  hash: "func555...",
-  type: "Function",
-  name: "function"
-})
-```
-
-#### Type Storage Architecture
-
-The symbols plugin uses a **hybrid storage model** for type information:
-
-##### Storage Locations
-
-1. **JSON in StructField.data_type**
-   - **What**: Complete type hierarchy as a JSON string
-   - **Where**: `StructField.data_type` property
-   - **Purpose**: Efficient querying of field types without graph traversal
-   - **Example**: `{"kind": "Pointer", "subtype": {"kind": "Struct", "name": "_LIST_ENTRY"}}`
-
-2. **Separate DataType Nodes**
-   - **What**: Individual graph nodes for each type
-   - **Where**: Separate `:DataType` nodes in Neo4j
-   - **Purpose**: Merkle hash computation and type deduplication
-   - **Relationships**: `HAS_DATA_TYPE` links parent types to subtypes
-
-##### Current Limitations
-
-**Missing Link**: There is currently **no relationship** from `StructField` to `DataType` nodes.
-
-This means:
-- ✅ You CAN query a field's type by parsing its `data_type` JSON property
-- ✅ You CAN find duplicate type definitions across the database using DataType nodes
-- ❌ You CANNOT directly query "all fields that use type X" via graph traversal
-- ❌ You CANNOT navigate from a field to its DataType node
-
-##### When to Use Each Approach
-
-| Use Case | Approach | Example |
-|----------|----------|---------|
-| Get type info for a specific field | Parse JSON from `StructField.data_type` | `RETURN field.data_type` |
-| Find all pointer types in database | Query DataType nodes | `MATCH (d:DataType {type: "Pointer"})` |
-| Find duplicate type definitions | Query DataType nodes by hash | `MATCH (d:DataType) WHERE d.hash = $hash` |
-| Find fields of a given type | Parse JSON (workaround) | Use `apoc.convert.fromJsonMap()` |
 
 #### Common Type Queries
 
@@ -459,30 +303,6 @@ RETURN r.name AS field_name,
        f.offset AS offset,
        f.data_type AS type_json
 ORDER BY f.offset
-```
-
-##### Find all pointer types in the database
-
-```cypher
-MATCH (d:DataType {type: "Pointer"})
-OPTIONAL MATCH (d)-[:HAS_DATA_TYPE]->(subtype:DataType)
-RETURN d.hash,
-       subtype.type AS points_to_type,
-       subtype.name AS points_to_name
-LIMIT 100
-```
-
-##### Find all array types and their element counts
-
-```cypher
-MATCH (d:DataType {type: "Array"})
-OPTIONAL MATCH (d)-[:HAS_DATA_TYPE]->(element:DataType)
-RETURN d.hash,
-       d.array_counter AS size,
-       element.type AS element_type,
-       element.name AS element_name
-ORDER BY d.array_counter DESC
-LIMIT 50
 ```
 
 ##### Find fields containing arrays (using JSON parsing)
@@ -514,7 +334,6 @@ RETURN s.name AS struct_name,
 | `HAS_SYMBOL` | Blob | Symbol | `name` (string) | Links PE file to symbol |
 | `HAS_STRUCT` | Blob | Struct | `name` (string) | Links PE file to type definition |
 | `HAS_FIELD` | Struct | StructField | `name` (string) | Links struct to its fields |
-| `HAS_DATA_TYPE` | DataType | DataType | - | Links composite types to subtypes |
 
 ### Supported PE Files
 
@@ -548,8 +367,6 @@ erDiagram
     WinRegKey ||--o{ WinRegValue : HAS_CHILD
 
     Struct ||--o{ StructField : HAS_FIELD
-
-    DataType ||--o{ DataType : HAS_DATA_TYPE
 
     Commit {
         string hash UK
@@ -605,15 +422,6 @@ erDiagram
         int offset
         string data_type
     }
-
-    DataType {
-        string hash UK
-        string type
-        string name
-        int array_counter
-        int bit_length
-        int bit_position
-    }
 ```
 
 ---
@@ -630,4 +438,3 @@ All unique constraints are created automatically by each plugin via the `constra
 | `Symbol` | `hash` | SymbolsPlugin |
 | `Struct` | `hash` | SymbolsPlugin |
 | `StructField` | `hash` | SymbolsPlugin |
-| `DataType` | `hash` | SymbolsPlugin |

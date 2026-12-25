@@ -62,13 +62,6 @@ def return_exceptions(f):
 # User Types (structs)
 class FieldKindType(Enum):
     Base = auto()
-    Pointer = auto()
-    Function = auto()
-    Enum = auto()
-    Array = auto()
-    Struct = auto()
-    Union = auto()
-    Bitfield = auto()
 
 
 class UserTypeKindType(Enum):
@@ -118,65 +111,6 @@ class StructFieldNode(Node):
         self.offset = self.field_data["offset"]
         self.data_type = json.dumps(self.field_data["type"])
 
-    # store data type directly in the field node
-    # def iter_child_nodes(self) -> Generator[Node, None, None]:
-    #     # construct the subtype node
-    #     yield DataTypeNode(data_type=self.field_data["type"])
-
-
-@define(auto_attribs=True)
-class DataTypeNode(Node):
-    """Represents basic data types
-    - name: unsigned long
-    - name: unsigned long long
-    - name: void
-    - name: int
-    - name: void
-    """
-
-    data_type: Dict = field()
-    kind: FieldKindType = field(init=False)
-    # if base, enum, struct, union
-    name: Optional[str] = field(init=False)
-    # if array
-    array_counter: Optional[int] = field(init=False)
-    # if bitfield
-    bit_length: Optional[int] = field(init=False)
-    bit_position: Optional[int] = field(init=False)
-    # if pointer or bitfield or array
-    subtype: Optional[Dict] = field(init=False)
-
-    def __attrs_post_init__(self):
-        self.kind = FieldKindType[self.data_type["kind"].capitalize()]
-        match self.kind:
-            case FieldKindType.Base | FieldKindType.Enum | FieldKindType.Struct | FieldKindType.Union:
-                self.name = self.data_type["name"]
-            case FieldKindType.Array:
-                self.array_counter = self.data_type["count"]
-                self.subtype = self.data_type["subtype"]
-            case FieldKindType.Bitfield:
-                self.bit_length = self.data_type["bit_length"]
-                self.bit_position = self.data_type["bit_position"]
-                self.subtype = self.data_type["type"]
-            case FieldKindType.Pointer:
-                self.subtype = self.data_type["subtype"]
-            case FieldKindType.Function:
-                self.name = "function"
-
-    def iter_child_nodes(self) -> Generator[Node, None, None]:
-        match self.kind:
-            case FieldKindType.Array | FieldKindType.Bitfield | FieldKindType.Pointer:
-                yield DataTypeNode(data_type=self.subtype)  # type: ignore[arg-type]
-
-
-@define(auto_attribs=True)
-class DataTypeMerkleNode(MerkleNode):
-    kind: FieldKindType = field(kw_only=True)
-    name: Optional[str] = field(default=None, kw_only=True)
-    array_counter: Optional[int] = field(default=None, kw_only=True)
-    bit_length: Optional[int] = field(default=None, kw_only=True)
-    bit_position: Optional[int] = field(default=None, kw_only=True)
-
 
 @define(auto_attribs=True)
 class StructFieldMerkleNode(MerkleNode):
@@ -195,71 +129,7 @@ class StructMerkleNode(MerkleNode):
 # define the visitor
 class SymbolsMerkleVisitor(MerkleVisitor):
 
-    def visit_DataTypeNode(self, node: DataTypeNode, hash_obj: hashlib._Hash, *args, **kwargs) -> VisitedNode:
-        match node.kind:
-            case (
-                FieldKindType.Base
-                | FieldKindType.Enum
-                | FieldKindType.Struct
-                | FieldKindType.Union
-                | FieldKindType.Function
-            ):
-                hash_obj.update(f"{node.name}".encode())
-                merkle_node = DataTypeMerkleNode(  # type: ignore[call-arg]
-                    hash=hash_obj.hexdigest(), label=MerkleLabel.Blob, kind=node.kind, name=node.name
-                )
-                return VisitedNode(node, merkle_node)
-            case FieldKindType.Array:
-                subtype = next(node.iter_child_nodes())
-                visited_node = self.visit(subtype)
-                merkle_node = visited_node.return_value
-                data = f"{merkle_node.hash}-{node.array_counter}\n".encode()
-                hash_obj.update(data)
-                merkle_node = DataTypeMerkleNode(  # type: ignore[call-arg]
-                    hash=hash_obj.hexdigest(),
-                    label=MerkleLabel.Blob,
-                    kind=node.kind,
-                    array_counter=node.array_counter,
-                    children={merkle_node.name: merkle_node},
-                )
-                return VisitedNode(node, merkle_node)
-            case FieldKindType.Bitfield:
-                subtype = next(node.iter_child_nodes())
-                visited_node = self.visit(subtype)
-                merkle_node = visited_node.return_value
-                data = f"{merkle_node.hash}-{node.bit_length}-{node.bit_position}\n".encode()
-                hash_obj.update(data)
-                merkle_node = DataTypeMerkleNode(  # type: ignore[call-arg]
-                    hash=hash_obj.hexdigest(),
-                    label=MerkleLabel.Blob,
-                    kind=node.kind,
-                    bit_length=node.bit_length,
-                    bit_position=node.bit_position,
-                    children={merkle_node.name: merkle_node},
-                )
-                return VisitedNode(node, merkle_node)
-            case FieldKindType.Pointer:
-                subtype = next(node.iter_child_nodes())
-                visited_node = self.visit(subtype)
-                merkle_node = visited_node.return_value
-                data = f"{merkle_node.hash}\n".encode()
-                hash_obj.update(data)
-                merkle_node = DataTypeMerkleNode(  # type: ignore[call-arg]
-                    hash=hash_obj.hexdigest(),
-                    label=MerkleLabel.Blob,
-                    kind=node.kind,
-                    children={merkle_node.name: merkle_node},
-                )
-                return VisitedNode(node, merkle_node)
-
     def visit_StructFieldNode(self, node: StructFieldNode, hash_obj: hashlib._Hash, *args, **kwargs) -> VisitedNode:
-        children: dict = {}
-        # for data_type in node.iter_child_nodes():
-        #     visited_node = self.visit(data_type)
-        #     merkle_node = visited_node.return_value
-        #     data = f"{merkle_node.hash}\n".encode()
-        #     hash_obj.update(data)
-        #     children[merkle_node.hash] = merkle_node
         # merklize the offset and the data type string
         hash_obj.update(f"{node.offset}-{node.data_type}".encode())
         merkle_node = StructFieldMerkleNode(  # type: ignore[call-arg]
@@ -268,7 +138,6 @@ class SymbolsMerkleVisitor(MerkleVisitor):
             name=node.name,
             offset=node.offset,
             data_type=node.data_type,
-            children=children,
         )
         return VisitedNode(node, merkle_node)
 
@@ -373,7 +242,6 @@ class SymbolsPlugin(AbstractPlugin):
             UniqueConstraint(label="Symbol", property_list=["hash"]),
             UniqueConstraint(label="Struct", property_list=["hash"]),
             UniqueConstraint(label="StructField", property_list=["hash"]),
-            UniqueConstraint(label="DataType", property_list=["hash"]),
         ]
 
     def run(self, commit: Commit):
@@ -468,8 +336,6 @@ class SymbolsPlugin(AbstractPlugin):
                 visitor.run_visit(struct_node)
                 for node in visitor.as_gen():
                     merkle_node = node.return_value
-                    if isinstance(merkle_node, DataTypeMerkleNode):
-                        self.repository.insert_data_type(merkle_node)
                     if isinstance(merkle_node, StructMerkleNode):
                         unwind_param = [
                             {

@@ -2,14 +2,7 @@
 
 import json
 
-from plugins.plugins.symbols import (
-    DataTypeNode,
-    FieldKindType,
-    StructFieldNode,
-    StructNode,
-    SymbolsMerkleVisitor,
-    UserTypeKindType,
-)
+from plugins.plugins.symbols import StructFieldNode, StructNode, SymbolsMerkleVisitor, UserTypeKindType
 
 
 class TestStructNode:
@@ -129,17 +122,6 @@ class TestStructFieldNode:
         assert field.name == "MyFieldName"
 
 
-class TestFieldKindType:
-    """Tests for FieldKindType enum."""
-
-    def test_all_kinds_defined(self):
-        """Should have all expected field kinds."""
-        expected = ["Base", "Pointer", "Function", "Enum", "Array", "Struct", "Union", "Bitfield"]
-
-        for kind in expected:
-            assert hasattr(FieldKindType, kind)
-
-
 class TestUserTypeKindType:
     """Tests for UserTypeKindType enum."""
 
@@ -149,143 +131,6 @@ class TestUserTypeKindType:
 
         for kind in expected:
             assert hasattr(UserTypeKindType, kind)
-
-
-class TestDataTypeNode:
-    """Tests for DataTypeNode class."""
-
-    def test_base_type_no_children(self):
-        """Base types should have no children."""
-        type_data = {"kind": "base", "name": "int"}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 0
-        assert node.kind == FieldKindType.Base
-
-    def test_pointer_type_has_one_child(self):
-        """Pointer types should yield one child (the subtype)."""
-        type_data = {"kind": "pointer", "subtype": {"kind": "base", "name": "void"}}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 1
-        assert isinstance(children[0], DataTypeNode)
-        assert children[0].kind == FieldKindType.Base
-        assert node.kind == FieldKindType.Pointer
-
-    def test_array_type_has_one_child(self):
-        """Array types should yield one child (the element type)."""
-        type_data = {"kind": "array", "count": 10, "subtype": {"kind": "base", "name": "char"}}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 1
-        assert isinstance(children[0], DataTypeNode)
-        assert children[0].kind == FieldKindType.Base
-        assert node.kind == FieldKindType.Array
-
-    def test_struct_type_no_children(self):
-        """Struct type references should have no children (just a name reference)."""
-        type_data = {"kind": "struct", "name": "_EPROCESS"}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 0
-        assert node.kind == FieldKindType.Struct
-
-    def test_nested_pointer_to_array(self):
-        """Pointer to array should produce nested children."""
-        type_data = {
-            "kind": "pointer",
-            "subtype": {"kind": "array", "count": 5, "subtype": {"kind": "base", "name": "int"}},
-        }
-        node = DataTypeNode(data_type=type_data)
-
-        # First level: pointer yields array child
-        children_level1 = list(node.iter_child_nodes())
-        assert len(children_level1) == 1
-        assert children_level1[0].kind == FieldKindType.Array
-
-        # Second level: array yields base child
-        children_level2 = list(children_level1[0].iter_child_nodes())
-        assert len(children_level2) == 1
-        assert children_level2[0].kind == FieldKindType.Base
-
-    def test_nested_pointer_to_pointer_to_struct(self):
-        """Deeply nested types should be traversable."""
-        type_data = {
-            "kind": "pointer",
-            "subtype": {"kind": "pointer", "subtype": {"kind": "struct", "name": "_LIST_ENTRY"}},
-        }
-        node = DataTypeNode(data_type=type_data)
-
-        # Level 1: outer pointer
-        children_level1 = list(node.iter_child_nodes())
-        assert len(children_level1) == 1
-        assert children_level1[0].kind == FieldKindType.Pointer
-
-        # Level 2: inner pointer
-        children_level2 = list(children_level1[0].iter_child_nodes())
-        assert len(children_level2) == 1
-        assert children_level2[0].kind == FieldKindType.Struct
-
-        # Level 3: struct (no more children)
-        children_level3 = list(children_level2[0].iter_child_nodes())
-        assert len(children_level3) == 0
-
-    def test_union_type_no_children(self):
-        """Union type references should have no children."""
-        type_data = {"kind": "union", "name": "_LARGE_INTEGER"}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 0
-        assert node.kind == FieldKindType.Union
-
-    def test_enum_type_no_children(self):
-        """Enum type references should have no children."""
-        type_data = {"kind": "enum", "name": "FILE_SHARE_MODE"}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 0
-        assert node.kind == FieldKindType.Enum
-
-    def test_bitfield_type_has_child(self):
-        """Bitfield types should have one child (the wrapped type)."""
-        type_data = {"kind": "bitfield", "bit_length": 1, "bit_position": 0, "type": {"kind": "base", "name": "int"}}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        # Bitfield wraps another type and DOES iterate it as child
-        assert len(children) == 1
-        assert children[0].kind == FieldKindType.Base
-        assert node.kind == FieldKindType.Bitfield
-
-    def test_function_type_no_children(self):
-        """Function types should have no children."""
-        type_data = {"kind": "function"}
-        node = DataTypeNode(data_type=type_data)
-
-        children = list(node.iter_child_nodes())
-
-        assert len(children) == 0
-        assert node.kind == FieldKindType.Function
-
-    def test_data_type_preservation(self):
-        """Should preserve original type data."""
-        type_data = {"kind": "pointer", "subtype": {"kind": "base", "name": "char"}}
-        node = DataTypeNode(data_type=type_data)
-
-        assert node.data_type == type_data
 
 
 class TestSymbolsMerkleVisitor:
@@ -403,54 +248,6 @@ class TestSymbolsMerkleVisitor:
         merkle_node = results[-1].return_value
         assert merkle_node.kind.name == "Union"
 
-    def test_visit_data_type_base_produces_merkle_node(self):
-        """Base type should produce DataTypeMerkleNode."""
-        type_data = {"kind": "base", "name": "int"}
-        type_node = DataTypeNode(data_type=type_data)
-
-        with SymbolsMerkleVisitor(thread=True) as visitor:
-            visitor.run_visit(type_node)
-            results = list(visitor.as_gen())
-
-        assert len(results) == 1
-        merkle_node = results[0].return_value
-        assert merkle_node.label.name == "Blob"  # Data types use Blob label
-        assert merkle_node.kind.name == "Base"
-        assert len(merkle_node.hash) == 40  # SHA1 hash
-
-    def test_visit_data_type_pointer_has_child(self):
-        """Pointer type should have child merkle node."""
-        type_data = {"kind": "pointer", "subtype": {"kind": "base", "name": "void"}}
-        type_node = DataTypeNode(data_type=type_data)
-
-        with SymbolsMerkleVisitor(thread=True) as visitor:
-            visitor.run_visit(type_node)
-            results = list(visitor.as_gen())
-
-        # Should produce: base node, then pointer node
-        assert len(results) == 2
-        pointer_merkle = results[-1].return_value
-        assert pointer_merkle.kind.name == "Pointer"
-        assert len(pointer_merkle.children) == 1
-
-    def test_visit_data_type_nested_traversal(self):
-        """Nested types should produce bottom-up merkle nodes."""
-        type_data = {
-            "kind": "pointer",
-            "subtype": {"kind": "array", "count": 10, "subtype": {"kind": "struct", "name": "_EPROCESS"}},
-        }
-        type_node = DataTypeNode(data_type=type_data)
-
-        with SymbolsMerkleVisitor(thread=True) as visitor:
-            visitor.run_visit(type_node)
-            results = list(visitor.as_gen())
-
-        # Should visit: struct, array, pointer (bottom-up)
-        assert len(results) == 3
-        assert results[0].return_value.kind.name == "Struct"
-        assert results[1].return_value.kind.name == "Array"
-        assert results[2].return_value.kind.name == "Pointer"
-
     def test_visit_field_produces_merkle_node(self):
         """Field should produce StructFieldMerkleNode."""
         field_data = {"offset": 64, "type": {"kind": "base", "name": "int"}}
@@ -460,7 +257,6 @@ class TestSymbolsMerkleVisitor:
             visitor.run_visit(field_node)
             results = list(visitor.as_gen())
 
-        # Field visitor doesn't recursively visit data types (commented out)
         assert len(results) == 1
         field_merkle = results[0].return_value
         assert field_merkle.label.name == "Blob"

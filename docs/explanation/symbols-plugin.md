@@ -6,14 +6,12 @@ The SymbolsPlugin extracts debugging symbols and type information from Windows P
 
 - **Symbols**: Function names and addresses
 - **User-defined types**: Structs, unions, enums with their fields
-- **Data types**: Complex recursive type definitions (pointers, arrays, bitfields)
 
 This plugin is one of the most complex in the OSWatcher ecosystem due to:
 
 1. **External dependencies**: Volatility3 for PDB parsing, symbol server downloads
-2. **Recursive data structures**: WinDataType nodes can contain nested type hierarchies
-3. **Large datasets**: ntoskrnl.exe PDB contains ~10,000 structs with ~100,000 fields
-4. **Multi-stage pipeline**: Download → Parse → Transform → Hash → Insert
+2. **Large datasets**: ntoskrnl.exe PDB contains ~10,000 structs with ~100,000 fields
+3. **Multi-stage pipeline**: Download → Parse → Transform → Hash → Insert
 
 ## Recent Refactoring
 
@@ -58,7 +56,6 @@ The plugin was refactored into a three-layer architecture:
 │  - query_pe_blobs()                                         │
 │  - insert_symbols()                                         │
 │  - insert_struct()                                          │
-│  - insert_data_type()                                       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -79,24 +76,18 @@ The plugin was refactored into a three-layer architecture:
 
 ### Node Types
 
-The symbols plugin creates four main node types in Neo4j:
+The symbols plugin creates three main node types in Neo4j:
 
 ```mermaid
 graph TD
     Blob[Blob: ntoskrnl.exe] -->|HAS_SYMBOL {name}| Symbol
     Blob -->|HAS_STRUCT {name}| WinStruct
     WinStruct -->|HAS_FIELD {name}| WinStructField
-    WinStructField -->|HAS_DATA_TYPE| WinDataType
-    WinDataType -->|HAS_DATA_TYPE| WinDataType2[WinDataType]
-    WinDataType2 -->|HAS_DATA_TYPE| WinDataType3[WinDataType]
 
     style Blob fill:#e1f5ff
     style Symbol fill:#fff3cd
     style WinStruct fill:#d4edda
     style WinStructField fill:#f8d7da
-    style WinDataType fill:#d1ecf1
-    style WinDataType2 fill:#d1ecf1
-    style WinDataType3 fill:#d1ecf1
 ```
 
 #### 1. Symbol Node
@@ -186,42 +177,6 @@ Represents a field within a struct/union or a constant in an enum.
 - `data_type` is omitted or empty
 
 **Source**: Parsed from PDB JSON field definitions
-
-#### 4. WinDataType Node (Recursive)
-
-Represents complex type definitions that can reference other types.
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `hash` | string | Merkle hash computed from type hierarchy |
-| `type` | string | FieldKindType enum value (Base, Pointer, Array, etc.) |
-| `name` | string | Type name (for base types, structs, etc.) |
-| `array_counter` | integer | Array element count (for Array type) |
-| `bit_position` | integer | Bit offset within field (for Bitfield type) |
-| `bit_length` | integer | Bit width (for Bitfield type) |
-
-**Relationship**: `(:DataType)-[:HAS_DATA_TYPE]->(:DataType)`
-
-**FieldKindType Values**:
-- `Base`: Primitive types (int, char, void, etc.)
-- `Pointer`: Pointer to another type
-- `Array`: Fixed-size array of elements
-- `Struct`, `Union`, `Enum`: References to user-defined types
-- `Bitfield`: Bit-level field within a struct
-- `Function`: Function pointer type
-
-**Example - Pointer to Array**:
-```cypher
-(:DataType {hash: "xyz123", type: "Pointer", name: null})-[:HAS_DATA_TYPE]->
-  (:DataType {hash: "xyz456", type: "Array", array_counter: 10})-[:HAS_DATA_TYPE]->
-    (:DataType {hash: "xyz789", type: "Struct", name: "_EPROCESS"})
-```
-
-This represents: `_EPROCESS (*)[10]` - pointer to array of 10 _EPROCESS structs
-
-**Merkle Hashing**: WinDataType nodes use content-addressed hashing:
-- Hash includes: type, name, array_counter, bit_position, bit_length, and all child hashes
-- Identical type definitions share the same node in Neo4j (deduplication)
 
 ## PDB Processing Pipeline
 
@@ -455,8 +410,6 @@ if "user_types" in j_pdb:
             # Insert into Neo4j
             if isinstance(merkle_node, StructMerkleNode):
                 self.insert_struct_merkle(blob_hash, merkle_node)
-            elif isinstance(merkle_node, DataTypeMerkleNode):
-                self.repository.insert_data_type(merkle_node)
 ```
 
 ### Step 5: Compute Merkle Hashes
@@ -510,86 +463,17 @@ hash(_EPROCESS) = SHA1(
 ```python
 # symbols.py:253-280
 def visit_StructFieldNode(self, node: StructFieldNode, hash_obj: hashlib._Hash):
-    # Hash field offset
-    hash_obj.update(str(node.offset).encode())
-
-    # Hash field type (recursively visit data type if complex)
-    if "type" in node.field_data:
-        type_node = DataTypeNode(type_data=node.field_data["type"])
-        visited_type = self.visit(type_node)
-        merkle_type = visited_type.return_value
-
-        hash_obj.update(merkle_type.hash.encode())
-
-        # Store JSON-encoded type for Neo4j
-        data_type_json = json.dumps(node.field_data["type"])
-    else:
-        data_type_json = ""
+    # Hash field offset and JSON-encoded type
+    hash_obj.update(f"{node.offset}-{node.data_type}".encode())
 
     merkle_node = StructFieldMerkleNode(
         hash=hash_obj.hexdigest(),
         label=MerkleLabel.Blob,  # Leaf node
         name=node.name,
         offset=node.offset,
-        data_type=data_type_json,
+        data_type=node.data_type,
     )
     return VisitedNode(node, merkle_node)
-```
-
-#### DataTypeNode Visitor (Recursive)
-
-```python
-# symbols.py:282-320
-def visit_DataTypeNode(self, node: DataTypeNode, hash_obj: hashlib._Hash):
-    children = {}
-
-    # Hash type kind and name
-    hash_obj.update(node.kind.name.encode())
-    if node.name:
-        hash_obj.update(node.name.encode())
-
-    # Hash optional metadata
-    if node.array_counter is not None:
-        hash_obj.update(str(node.array_counter).encode())
-    if node.bit_position is not None:
-        hash_obj.update(str(node.bit_position).encode())
-    if node.bit_length is not None:
-        hash_obj.update(str(node.bit_length).encode())
-
-    # Recursively visit child types (e.g., pointer subtype, array element type)
-    for child_node in node.iter_child_nodes():
-        visited_child = self.visit(child_node)
-        merkle_child = visited_child.return_value
-
-        hash_obj.update(merkle_child.hash.encode())
-        children[merkle_child.hash] = merkle_child
-
-    merkle_node = DataTypeMerkleNode(
-        hash=hash_obj.hexdigest(),
-        children=children,
-        label=MerkleLabel.Tree if children else MerkleLabel.Blob,
-        kind=node.kind,
-        name=node.name,
-        array_counter=node.array_counter,
-        bit_position=node.bit_position,
-        bit_length=node.bit_length,
-    )
-    return VisitedNode(node, merkle_node)
-```
-
-**Example - Pointer to Array of Structs**:
-
-Type: `_EPROCESS (*)[10]`
-
-```
-DataTypeNode(kind=Pointer)
-  └─ child: DataTypeNode(kind=Array, array_counter=10)
-       └─ child: DataTypeNode(kind=Struct, name="_EPROCESS")
-
-Hash computation (bottom-up):
-1. hash(Struct) = SHA1("Struct" + "_EPROCESS") = "abc123"
-2. hash(Array) = SHA1("Array" + "10" + "abc123") = "def456"
-3. hash(Pointer) = SHA1("Pointer" + "def456") = "ghi789"
 ```
 
 ### Step 6: Insert into Neo4j
@@ -641,64 +525,7 @@ def insert_struct(self, blob_hash: str, struct_node, unwind_param: List[Dict]) -
 ]
 ```
 
-#### Insert Data Type (Recursive)
-
-```python
-# symbols_repository.py:88-141
-def insert_data_type(self, node) -> None:
-    # Collect all child nodes
-    children = [
-        {
-            "hash": x.hash,
-            "type": x.kind.name,
-            "name": x.name,
-            "array_counter": x.array_counter,
-            "bit_position": x.bit_position,
-            "bit_length": x.bit_length,
-        }
-        for hash, x in node.children.items()
-    ]
-
-    query = """
-    MERGE (d:DataType {hash: $hash})
-    ON CREATE SET
-        d.type = CASE WHEN $type IS NOT NULL THEN $type END,
-        d.name = CASE WHEN $name IS NOT NULL THEN $name END,
-        d.array_counter = CASE WHEN $array_counter IS NOT NULL THEN $array_counter END,
-        d.bit_position = CASE WHEN $bit_position IS NOT NULL THEN $bit_position END,
-        d.bit_length = CASE WHEN $bit_length IS NOT NULL THEN $bit_length END
-    ON MATCH SET
-        d.type = CASE WHEN $type IS NOT NULL THEN $type END,
-        d.name = CASE WHEN $name IS NOT NULL THEN $name END,
-        d.array_counter = CASE WHEN $array_counter IS NOT NULL THEN $array_counter END,
-        d.bit_position = CASE WHEN $bit_position IS NOT NULL THEN $bit_position END,
-        d.bit_length = CASE WHEN $bit_length IS NOT NULL THEN $bit_length END
-    WITH d
-    UNWIND $children AS child
-    MERGE (c:DataType {hash: child.hash})
-    ON CREATE SET
-        c.type = CASE WHEN child.type IS NOT NULL THEN child.type END,
-        c.name = CASE WHEN child.name IS NOT NULL THEN child.name END,
-        c.array_counter = CASE WHEN child.array_counter IS NOT NULL THEN child.array_counter END,
-        c.bit_position = CASE WHEN child.bit_position IS NOT NULL THEN child.bit_position END,
-        c.bit_length = CASE WHEN child.bit_length IS NOT NULL THEN child.bit_length END
-    MERGE (d)-[:HAS_DATA_TYPE]->(c)
-    """
-
-    cypher_query_with_backoff(query, {
-        "hash": node.hash,
-        "type": node.kind.name,
-        "name": node.name,
-        "array_counter": node.array_counter,
-        "bit_position": node.bit_position,
-        "bit_length": node.bit_length,
-        "children": children,
-    })
-```
-
 **Idempotency**: Uses `MERGE` with hash as unique key, ensuring re-runs don't create duplicates.
-
-**Conditional SET**: Uses `CASE WHEN ... IS NOT NULL` to avoid overwriting with null values.
 
 ## Testing Strategy
 
@@ -757,8 +584,7 @@ def test_filters_mangled_names_with_question_mark(self):
    - Complex nested type encoding
    - Field name preservation
 
-3. **Enum Tests**: 2 tests
-   - FieldKindType enum values
+3. **Enum Tests**: 1 test
    - UserTypeKindType enum values
 
 **Example Test**:
@@ -865,22 +691,6 @@ WHERE s1.hash <> s2.hash
 RETURN s1.hash AS old_hash, s2.hash AS new_hash, s1.size AS old_size, s2.size AS new_size
 ```
 
-### Find All Pointer Types
-
-```cypher
-MATCH (d:DataType {type: "Pointer"})-[:HAS_DATA_TYPE]->(target:DataType)
-RETURN d.hash, target.type AS points_to_type, target.name AS points_to_name
-LIMIT 100
-```
-
-### Trace Complex Type Hierarchy
-
-```cypher
-MATCH path = (root:DataType {hash: $type_hash})-[:HAS_DATA_TYPE*]->(leaf:DataType)
-WHERE NOT (leaf)-[:HAS_DATA_TYPE]->()
-RETURN [n IN nodes(path) | {type: n.type, name: n.name, array_counter: n.array_counter}] AS type_chain
-```
-
 ## Error Handling
 
 ### PDB Download Failures
@@ -984,17 +794,7 @@ with ThreadPoolExecutor(max_workers=3) as executor:
         parse_pdb_json(*future.result())
 ```
 
-### 3. Struct Field Relationship to WinDataType
-
-Currently, `WinStructField.data_type` is a JSON string. Could create explicit relationship:
-
-```cypher
-(:StructField)-[:HAS_DATA_TYPE]->(:DataType)
-```
-
-This would enable graph queries like "find all structs with pointer fields".
-
-### 4. Diff Algorithm Integration
+### 3. Diff Algorithm Integration
 
 The Merkle hashing enables efficient struct diffing:
 
@@ -1004,7 +804,7 @@ def diff_structs(old_hash: str, new_hash: str) -> List[str]:
     # Compare child field hashes to identify changes
 ```
 
-### 5. Cross-Reference with Symbols
+### 4. Cross-Reference with Symbols
 
 Link struct fields to symbol addresses:
 
@@ -1018,9 +818,9 @@ RETURN sym.name, s.hash
 
 ### Source Files
 
-- **Plugin**: `plugins/plugins/symbols.py` (500+ lines)
+- **Plugin**: `plugins/plugins/symbols.py` (365 lines)
 - **Service Layer**: `plugins/plugins/symbols_service.py` (42 lines, 100% coverage)
-- **Repository Layer**: `plugins/plugins/symbols_repository.py` (142 lines)
+- **Repository Layer**: `plugins/plugins/symbols_repository.py` (90 lines)
 - **Service Tests**: `tests/plugins/symbols/test_service.py` (175 lines)
 - **Model Tests**: `tests/plugins/symbols/test_models.py` (149 lines)
 
