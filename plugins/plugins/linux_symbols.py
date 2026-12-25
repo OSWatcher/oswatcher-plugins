@@ -21,7 +21,7 @@ from plugins.plugins.linux_symbols_service import (
     resolve_ddeb_url_from_packages,
     run_dwarf2json,
 )
-from plugins.plugins.symbols import DataTypeMerkleNode, StructMerkleNode, StructNode, SymbolsMerkleVisitor
+from plugins.plugins.symbols import StructMerkleNode, StructNode, SymbolsMerkleVisitor
 from plugins.plugins.symbols_repository import SymbolsRepository
 from plugins.syscalls.filesystem import KernelInfo, find_kernel_versions, get_boot_directory
 from plugins.types import AbstractPlugin, UniqueConstraint
@@ -83,7 +83,6 @@ class LinuxSymbolsPlugin(AbstractPlugin):
             UniqueConstraint(label="Symbol", property_list=["hash"]),
             UniqueConstraint(label="Struct", property_list=["hash"]),
             UniqueConstraint(label="StructField", property_list=["hash"]),
-            UniqueConstraint(label="DataType", property_list=["hash"]),
         ]
 
     def run(self, commit: Commit):
@@ -257,8 +256,6 @@ class LinuxSymbolsPlugin(AbstractPlugin):
 
                 for node in visitor.as_gen():
                     merkle_node = node.return_value
-                    if isinstance(merkle_node, DataTypeMerkleNode):
-                        self.repository.insert_data_type(merkle_node)
                     if isinstance(merkle_node, StructMerkleNode):
                         unwind_param = [
                             {
