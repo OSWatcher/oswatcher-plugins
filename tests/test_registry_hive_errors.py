@@ -18,7 +18,10 @@ def test_corrupted_hive_does_not_stop_the_others():
             raise RegistryParsingException("bad value")
         dumped.append(hive_path)
 
-    with patch.object(WinRegistryPlugin, "dump_hive", side_effect=dump_hive):
+    with (
+        patch.object(WinRegistryPlugin, "get_blob_ignoring_case"),
+        patch.object(WinRegistryPlugin, "dump_hive", side_effect=dump_hive),
+    ):
         # raises, so that the run is not recorded
         with pytest.raises(RuntimeError, match="SAM"):
             plugin.run(MagicMock())
