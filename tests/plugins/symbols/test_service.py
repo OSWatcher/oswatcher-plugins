@@ -3,7 +3,7 @@
 import hashlib
 from pathlib import PurePath
 
-from plugins.plugins.symbols_service import filter_valid_filenames, parse_symbols_from_json
+from plugins.plugins.symbols_service import filter_valid_filenames, parse_symbols_from_json, stabilize_anonymous_types
 
 
 class TestFilterValidFilenames:
@@ -172,3 +172,73 @@ class TestParseSymbolsFromJson:
         assert "address" in symbol
         assert "hash" in symbol
         assert len(symbol) == 3  # Only these 3 keys
+
+
+class TestStabilizeAnonymousTypes:
+    """Tests for stabilize_anonymous_types function."""
+
+    @staticmethod
+    def make_pdb(inner: str, outer: str, enum: str, inner_size: int = 4):
+        """PDB JSON where _VACB uses an anonymous union, which itself uses an anonymous struct and enum."""
+        return {
+            "symbols": {},
+            "enums": {enum: {"base": "int", "size": 4, "constants": {"A": 0, "B": 1}}},
+            "user_types": {
+                inner: {
+                    "kind": "struct",
+                    "size": inner_size,
+                    "fields": {"name": {"offset": 0, "type": {"kind": "enum", "name": enum}}},
+                },
+                outer: {
+                    "kind": "union",
+                    "size": 8,
+                    "fields": {
+                        "u": {
+                            "offset": 0,
+                            "type": {"kind": "array", "count": 2, "subtype": {"kind": "struct", "name": inner}},
+                        }
+                    },
+                },
+                "_VACB": {
+                    "kind": "struct",
+                    "size": 8,
+                    "fields": {"Overlay": {"offset": 0, "type": {"kind": "union", "name": outer}}},
+                },
+            },
+        }
+
+    def test_same_types_get_same_names_in_every_build(self):
+        """Should not depend on the type index."""
+        first = self.make_pdb("__unnamed_1463", "__unnamed_1466", "__unnamed_1460")
+        second = self.make_pdb("__unnamed_2a01", "__unnamed_2a04", "__unnamed_29ff")
+
+        assert stabilize_anonymous_types(first) == stabilize_anonymous_types(second)
+
+    def test_definitions_and_references_stay_linked(self):
+        """Should rename a type and its references the same way."""
+        result = stabilize_anonymous_types(self.make_pdb("__unnamed_1463", "__unnamed_1466", "__unnamed_1460"))
+
+        overlay = result["user_types"]["_VACB"]["fields"]["Overlay"]["type"]["name"]
+        inner = result["user_types"][overlay]["fields"]["u"]["type"]["subtype"]["name"]
+        enum = result["user_types"][inner]["fields"]["name"]["type"]["name"]
+        assert result["enums"][enum]["constants"] == {"A": 0, "B": 1}
+        assert len(result["user_types"]) == 3
+
+    def test_nested_change_renames_every_level(self):
+        """Should give another name when the content of a nested anonymous type changes."""
+        first = stabilize_anonymous_types(self.make_pdb("__unnamed_1", "__unnamed_2", "__unnamed_3"))
+        second = stabilize_anonymous_types(self.make_pdb("__unnamed_1", "__unnamed_2", "__unnamed_3", inner_size=8))
+
+        assert first["user_types"]["_VACB"] != second["user_types"]["_VACB"]
+
+    def test_field_order_is_part_of_the_name(self):
+        """Should not merge types whose struct hashes differ."""
+        fields = {name: {"offset": 0, "type": {"kind": "base", "name": "int"}} for name in ("a", "b")}
+        unions = {
+            "__unnamed_1": {"kind": "union", "size": 4, "fields": fields},
+            "__unnamed_2": {"kind": "union", "size": 4, "fields": dict(reversed(fields.items()))},
+        }
+
+        result = stabilize_anonymous_types({"enums": {}, "user_types": unions})
+
+        assert len(result["user_types"]) == 2
