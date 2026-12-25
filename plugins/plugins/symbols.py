@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import functools
 import hashlib
 import json
@@ -327,17 +328,20 @@ def _pdb_progress_callback(percentage, description):
 def retrieve_pdb(guid, age, pdb_name) -> str:
     logging.debug("Retrieving PDB: %s - GUID: %s - Age: %s", pdb_name, guid, age)
     file_name = ".".join(pdb_name.split(".")[:-1] + ["pdb"])
-    # volatility's PdbRetreiver hides why a download failed, so open the URLs here.
-    # a compressed PDB is published as .pd_
-    for suffix in (file_name, f"{file_name[:-1]}_"):
-        location = f"{constants.SYMBOL_SERVER_URL}/{file_name}/{guid}{age}/{suffix}"
-        try:
-            # fills the cache read by PdbReader
-            with ResourceAccessor(_pdb_progress_callback).open(location):
-                return location
-        except HTTPError as e:
-            if e.code != 404:
-                raise
+    # volatility downloads straight into its cache: without a lock, another process reads the partial file
+    with open(Path(constants.CACHE_PATH) / f"{guid}{age}.lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        # volatility's PdbRetreiver hides why a download failed, so open the URLs here.
+        # a compressed PDB is published as .pd_
+        for suffix in (file_name, f"{file_name[:-1]}_"):
+            location = f"{constants.SYMBOL_SERVER_URL}/{file_name}/{guid}{age}/{suffix}"
+            try:
+                # fills the cache read by PdbReader
+                with ResourceAccessor(_pdb_progress_callback).open(location):
+                    return location
+            except HTTPError as e:
+                if e.code != 404:
+                    raise
     raise NoSymbolsError(f"PDB {pdb_name} is not published on the symbol server")
 
 
@@ -380,6 +384,8 @@ class SymbolsPlugin(AbstractPlugin):
         all_blobs = self.repository.query_pe_blobs(fs.hash, self.__class__.PE_MIME_TYPE)
         self.logger.info("Found %d PE blobs for commit %s", len(all_blobs), commit.hash)
         blob_results = filter_valid_filenames(all_blobs, self.FILTER_FILENAME)
+        # the same blob is often at several paths (System32 and WinSxS)
+        blob_results = list({blob_hash: (path, blob_hash) for path, blob_hash in blob_results}.values())
         if not blob_results:
             self.logger.info(
                 "No matching PE blobs after filename filter %s for commit %s",
