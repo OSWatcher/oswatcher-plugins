@@ -901,7 +901,8 @@ if not pdb_path:
 - Network timeout
 - Invalid GUID/PDB name
 
-**Resolution**: Logged and skipped (plugin continues with remaining files)
+**Resolution**: Logged, then the plugin continues with the remaining files and raises at the end, so the run is not
+recorded and the next one retries. A PDB that the server does not have (404) is only a warning.
 
 ### JSON Parsing Errors
 
