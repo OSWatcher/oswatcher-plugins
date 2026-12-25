@@ -44,7 +44,7 @@ def slow_symbol_server(tmp_path, monkeypatch):
 def test_concurrent_download_waits_for_the_full_file(slow_symbol_server, tmp_path):
     first = threading.Thread(target=retrieve_pdb, args=("0" * 32, 1, "ntkrnlmp.pdb"))
     first.start()
-    while not list(tmp_path.glob("*.cache")):
+    while first.is_alive() and not list(tmp_path.glob("*.cache")):
         time.sleep(0.01)
 
     retrieve_pdb("0" * 32, 1, "ntkrnlmp.pdb")
