@@ -39,12 +39,13 @@ class FileTypePlugin(AbstractPlugin):
                     if not tmp_file:
                         tmp_file = tempfile.NamedTemporaryFile(delete=True)
                         # transfer content
-                        tmp_file.write(bio.read())
+                        tmp_file.write(bio.getvalue())
                         bio.close()
                     tmp_file.write(chunk)
 
             # identify file
             if tmp_file:
+                tmp_file.flush()
                 file_type = magic.from_file(tmp_file.name, mime=True)
                 tmp_file.close()
             else:
