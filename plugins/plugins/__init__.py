@@ -1,32 +1,24 @@
 # Copyright 2021-2026 Mathieu Tarral
 # SPDX-License-Identifier: Apache-2.0
 
-from enum import Enum, auto
-from typing import Dict, Type
+from typing import Tuple
 
-from plugins.types import AbstractPlugin
+from neogit.resource import Extractor
 
-from .filetype import FileTypePlugin
-from .linux_symbols import LinuxSymbolsPlugin
-from .registry import WinRegistryPlugin
-from .symbols import SymbolsPlugin
-from .syscalls import SyscallsPlugin
+from .filetype import FileTypeExtractor
+from .linux_symbols import LinuxSymbolsExtractor
+from .registry import WinRegExtractor
+from .symbols import SymbolsExtractor
+from .syscalls import SyscallsExtractor
 
+# extractors that share a manifest must not select the same files
+EXTRACTORS: Tuple[Extractor, ...] = (
+    FileTypeExtractor(),
+    WinRegExtractor(),
+    SymbolsExtractor(),
+    LinuxSymbolsExtractor(),
+    SyscallsExtractor(),
+)
 
-class PluginType(Enum):
-    FILETYPE = auto()
-    SYMBOLS = auto()
-    WINREG = auto()
-    SYSCALLS = auto()
-    LINUX_SYMBOLS = auto()
-
-
-MAP_PLUGIN: Dict[PluginType, Type[AbstractPlugin]] = {
-    PluginType.FILETYPE: FileTypePlugin,
-    PluginType.SYMBOLS: SymbolsPlugin,
-    PluginType.WINREG: WinRegistryPlugin,
-    PluginType.SYSCALLS: SyscallsPlugin,
-    PluginType.LINUX_SYMBOLS: LinuxSymbolsPlugin,
-}
-
-__all__ = ["MAP_PLUGIN", "PluginType", "SymbolsPlugin", "WinRegistryPlugin", "SyscallsPlugin", "LinuxSymbolsPlugin"]
+# published to neogit in the entry point group neogit.manifests
+MANIFESTS = tuple({e.manifest.name: e.manifest for e in EXTRACTORS}.values())

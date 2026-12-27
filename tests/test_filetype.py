@@ -1,20 +1,26 @@
-"""Unit tests for FileTypePlugin (no database)."""
+from pathlib import PurePosixPath
 
-from unittest.mock import MagicMock, Mock, patch
+import pytest
 
-from plugins.plugins.filetype import FileTypePlugin
+from plugins.plugins.filetype import FileTypeExtractor
+from tests.golden import FileSource
 
 
-def test_file_over_memory_limit_keeps_its_header():
-    """Files over 50 MB go through a temporary file, which must hold the whole content."""
-    megabyte = 1024 * 1024
-    chunks = [b"%PDF-1.7\n".ljust(megabyte, b"\0")] + [bytes(megabyte)] * 50
-    plugin = FileTypePlugin()
-    plugin.neogit = Mock(download_object_as_stream=lambda blob_hash: iter(chunks))
-    commit = MagicMock()
-    commit.filesystem.single().all_blobs.return_value = [("/manual.pdf", Mock(hash="hash"))]
-
-    with patch("plugins.plugins.filetype.cypher_query_with_backoff") as query:
-        plugin.run(commit)
-
-    assert query.call_args.args[1]["mime_type"] == "application/pdf"
+@pytest.mark.parametrize(
+    "content, size, mime",
+    [
+        (b"%PDF-1.7\n", 9, "application/pdf"),
+        # over the size that is read in memory
+        (b"%PDF-1.7\n", 51 * 1024 * 1024, "application/pdf"),
+        # libmagic says inode/x-empty when it gets a path
+        (b"", 0, "application/x-empty"),
+    ],
+    ids=["small", "large", "empty"],
+)
+def test_mime_type(tmp_path, content, size, mime):
+    file = tmp_path / "file"
+    with open(file, "wb") as f:
+        f.write(content)
+        f.truncate(size)
+    (item,) = FileTypeExtractor().extract(FileSource(file, PurePosixPath("/file")))
+    assert (item.kind, item.name, item.props) == ("MimeType", "mime", {"mime": mime})

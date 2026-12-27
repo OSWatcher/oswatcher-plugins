@@ -1,1 +1,0 @@
-# Symbols plugin tests

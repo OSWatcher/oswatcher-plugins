@@ -1,186 +1,87 @@
 # Copyright 2021-2026 Mathieu Tarral
 # SPDX-License-Identifier: Apache-2.0
 
-"""Linux syscall extraction plugin using kernel filesystem analysis and Git repository."""
+"""Syscalls of the x86-64 Linux kernels, from the upstream sources of their version"""
 
-from typing import Dict, List
+import json
+import re
+from typing import Dict, Iterator, Optional, Union
 
-import appdirs
-from attrs import define
-from neogit.model.neo import Commit
+import requests
+from neogit.resource import Edge, Item, Manifest, Prop, Select, Source, Unavailable
 
-from plugins.syscalls.exceptions import KernelVersionNotFoundError, PreKernel2011Error, SyscallFileNotFoundError
-from plugins.syscalls.filesystem import KernelInfo, find_kernel_versions, get_boot_directory
-from plugins.syscalls.kernel_repo_manager import ensure_kernel_repo, get_syscall_files
-from plugins.syscalls.nodes import SyscallsMerkleVisitor, SyscallTableNode
-from plugins.syscalls.syscall_table_parser import parse_syscall_table_line
-from plugins.syscalls.syscalls_h_parser import parse_syscall_signature
-from plugins.types import AbstractPlugin
+from plugins.linux_kernel import read_kernel
+
+SOURCES_URL = "https://raw.githubusercontent.com/torvalds/linux"
+# moved in v4.2. There is no table before v3.3
+TABLE_PATHS = ("arch/x86/entry/syscalls/syscall_64.tbl", "arch/x86/syscalls/syscall_64.tbl")
+HEADER_PATH = "include/linux/syscalls.h"
+
+# <number> <abi> <name> [<entry point>[/<qualifier>]] [<compat entry point>]
+TABLE_LINE = re.compile(r"(\d+)\s+(common|64|x32)\s+(\w+)(?:\s+(\w+))?")
 
 
-@define(auto_attribs=True)
-class SyscallsPlugin(AbstractPlugin):
-    """Plugin to extract Linux syscall information from kernel files.
+def fetch_source(version: str, path: str) -> Optional[str]:
+    response = requests.get(f"{SOURCES_URL}/{version}/{path}", timeout=60)  # noqa: E231
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.text
 
-    This plugin:
-    1. Navigates to /boot directory using new Tree API
-    2. Finds vmlinuz kernel files
-    3. Parses kernel versions
-    4. Fetches syscall information from Linux kernel Git repository
-    5. Extracts syscall signatures with parameters
-    """
 
-    def run(self, commit: Commit):
-        """Execute syscall extraction for a commit.
+def parse_parameters(header: str, entry_point: str) -> Optional[str]:
+    """The parameters of a syscall as a JSON list, or None if the header does not declare it"""
+    match = re.search(rf"(?:asmlinkage|unsigned) long {entry_point}\(([^)]+)\)", header)  # noqa: E231
+    if not match:
+        return None
+    parameters = [" ".join(parameter.replace("__user ", "").split()) for parameter in match[1].split(",")]
+    return json.dumps([] if parameters == ["void"] else parameters)
 
-        Args:
-            commit: The Commit node to analyze
-        """
-        self.logger.info(f"Running syscall plugin for commit {commit.hash}")
 
-        # Get the root filesystem tree
-        try:
-            root_tree = commit.filesystem[0]
-        except IndexError:
-            self.logger.warning(f"No filesystem found for commit {commit.hash}")
-            return
+def parse_syscalls(table: str, header: str) -> Iterator[Item]:
+    for line in table.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = TABLE_LINE.match(line)
+        if not match:
+            raise ValueError(f"Invalid syscall table line: {line}")
+        number, abi, name, entry_point = match.groups()
+        if abi == "x32":
+            continue
+        # some old syscalls have no entry point, and the ones of v4.17 to v5.6 have a prefix
+        entry_point = (entry_point or f"sys_{name}").removeprefix("__x64_")
+        props: Dict[str, Union[str, int]] = {"index": int(number), "entry_point": entry_point}
+        parameters = parse_parameters(header, entry_point)
+        if parameters is not None:
+            props["parameters"] = parameters
+        yield Item("Syscall", name, props)
 
-        # Navigate to /boot directory - using public function
-        boot_tree = get_boot_directory(root_tree)
-        if not boot_tree:
-            self.logger.info("No /boot directory found, skipping syscall extraction")
-            return
 
-        # Find kernel versions from vmlinuz files - using public function
-        kernel_info_list = find_kernel_versions(boot_tree, self)
-        if not kernel_info_list:
-            self.logger.info("No kernel files found in /boot")
-            return
+class SyscallsExtractor:
+    manifest = Manifest(
+        name="syscalls",
+        version=1,
+        kinds={
+            "Syscall": {
+                "index": Prop("int"),
+                "entry_point": Prop("string"),
+                "parameters": Prop("string", "json"),
+            }
+        },
+        edges=(Edge("Blob", "HAS_SYSCALL", "Syscall", display="table", title="Syscalls"),),
+    )
+    select = Select(paths=("/boot/vmlinuz-*",))
 
-        self.logger.info(
-            f"Found {len(kernel_info_list)} kernel(s): "
-            + ", ".join(f"{k.filename} ({k.architecture})" for k in kernel_info_list)
-        )
-
-        # syscalls are read from the upstream tag: one kernel per version is enough
-        kernel_info_list = list({k.version: k for k in kernel_info_list}.values())
-
-        # Extract syscalls from Linux kernel repository
-        syscall_data = self._extract_syscalls_from_repo(kernel_info_list)
-
-        # Transform to Nodes and visit with MerkleVisitor
-        self._transform_and_visit(kernel_info_list, syscall_data)
-
-        self.logger.info(f"Syscall extraction complete for commit {commit.hash}")
-
-    def _extract_syscalls_from_repo(self, kernel_info_list: List[KernelInfo]) -> Dict[str, List[dict]]:
-        """Extract syscall information from Linux kernel Git repository.
-
-        Args:
-            kernel_info_list: List of kernel information to extract
-
-        Returns:
-            Dictionary mapping kernel version to list of syscall data
-        """
-        syscall_data = {}
-        cache_dir = appdirs.user_cache_dir("oswatcher-plugins")
-        self.logger.info(f"Cloning/updating Linux kernel repository to {cache_dir}")
-        repo = ensure_kernel_repo(cache_dir)
-
-        # Extract syscalls for each kernel version
-        for kernel_info in kernel_info_list:
-            version = kernel_info.version
-            try:
-                syscalls = self._extract_version_syscalls(repo, version)
-                if syscalls:
-                    syscall_data[version] = syscalls
-                    self.logger.info(f"Extracted {len(syscalls)} syscalls for {version} ({kernel_info.architecture})")
-            except PreKernel2011Error as e:
-                self.logger.warning(f"Skipping {version}: {e}")
-            except KernelVersionNotFoundError as e:
-                self.logger.warning(f"Version {version} not found in repository: {e}")  # noqa: E713
-            except SyscallFileNotFoundError as e:
-                self.logger.warning(f"Syscall files not found for {version}: {e}")
-            except Exception as e:
-                self.logger.error(f"Failed to extract syscalls for {version}: {e}")
-
-        return syscall_data
-
-    def _extract_version_syscalls(self, repo, version: str) -> List[dict]:
-        """Extract syscall data for a specific kernel version.
-
-        Args:
-            repo: Git repository object
-            version: Kernel version like 'v5.15'
-
-        Returns:
-            List of dictionaries with syscall information
-        """
-        # Get syscall table and header files from repository
-        table_content, header_content = get_syscall_files(repo, version)
-
-        syscalls = []
-
-        # Parse syscall table
-        for line in table_content.splitlines():
-            syscall_index = parse_syscall_table_line(line)
-            if syscall_index:
-                # Get signature from header file
-                entry_name = f"sys_{syscall_index.name}"
-                signature = parse_syscall_signature(header_content, entry_name)
-
-                syscall_info = {
-                    "name": syscall_index.name,
-                    "index": syscall_index.index,
-                    "entry_point": entry_name,
-                }
-
-                if signature:
-                    syscall_info["parameters"] = signature.parameters
-                else:
-                    syscall_info["parameters"] = None
-                    self.logger.debug(f"No signature found for {entry_name}")
-
-                syscalls.append(syscall_info)
-
-        return syscalls
-
-    def _transform_and_visit(self, kernel_info_list: List[KernelInfo], syscall_data: Dict[str, List[dict]]):
-        """Transform syscall data to Nodes and visit with MerkleVisitor.
-
-        Args:
-            kernel_info_list: List of kernel information
-            syscall_data: Dictionary mapping kernel version to syscall list
-        """
-        if not syscall_data:
-            self.logger.info("No syscall data to transform")
-            return
-
-        # Create visitor (threaded for async processing)
-        with SyscallsMerkleVisitor(thread=True) as visitor:
-            # Create SyscallTableNode for each kernel
-            for kernel_info in kernel_info_list:
-                version_data = syscall_data.get(kernel_info.version)
-                if not version_data:
-                    continue
-
-                # Create SyscallTableNode
-                table_node = SyscallTableNode(architecture=kernel_info.architecture, syscalls=version_data)
-
-                # Visit to compute hashes
-                self.logger.info(
-                    f"Creating SyscallTableNode for {kernel_info.version} "
-                    f"({kernel_info.architecture}) with {len(version_data)} syscalls"
-                )
-                visitor.run_visit(table_node)
-
-            # Iterate visited nodes (includes both SyscallMerkleNodes and SyscallTableMerkleNodes)
-            for visited_node in visitor.as_gen():
-                merkle_node = visited_node.return_value
-                # Only log SyscallTableMerkleNodes (skip individual syscall children)
-                if hasattr(merkle_node, "architecture"):
-                    self.logger.info(
-                        f"Created SyscallTableMerkleNode: hash={merkle_node.hash[:8]}... "
-                        f"arch={merkle_node.architecture} children={len(merkle_node.children)}"
-                    )
-                    # TODO: Insert into Neo4j (next phase)
+    def extract(self, src: Source) -> Iterator[Item]:
+        with src.local_path() as path:
+            kernel = read_kernel(path)
+        if kernel.arch != "amd64":
+            raise Unavailable(f"no syscall table for {kernel.arch}")
+        # the sources of a stable version have the same syscalls
+        version = "v" + ".".join(kernel.release.split(".")[:2])
+        table = next(filter(None, (fetch_source(version, path) for path in TABLE_PATHS)), None)
+        header = fetch_source(version, HEADER_PATH)
+        if table is None or header is None:
+            raise Unavailable(f"no syscall table in the sources of Linux {version}")
+        yield from parse_syscalls(table, header)

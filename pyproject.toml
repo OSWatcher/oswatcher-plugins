@@ -20,9 +20,13 @@ build-backend = "poetry.core.masonry.api"
 [tool.poetry.scripts]
 runner = 'plugins.__main__:runner'
 
+# lets neogit fsck compute the hashes
+[tool.poetry.plugins."neogit.manifests"]
+oswatcher-plugins = "plugins.plugins:MANIFESTS"
+
 [tool.poetry.dependencies]
 python = "^3.11"
-neogit = "^0.16.0"
+neogit = { path = "../neogit", develop = true }
 poethepoet = "^0.26.1"
 ipdb = "^0.13.13"
 click = "^8.1.7"
@@ -33,16 +37,7 @@ lief = "0.14.0"
 volatility3 = "^2.26.2"
 regipy = "^4.1.1"
 jsonschema = "^4.21.1"
-pypeln = "^0.4.9"
 requests = "^2.31"
-# setuptools pinned <81 for pkg_resources availability.
-# pypeln -> stopit imports pkg_resources at module load, and setuptools 81
-# removed it, so an unpinned setuptools breaks `runner` on a fresh install.
-# stopit 1.1.2 is the latest release and still carries the import.
-# See: https://github.com/glenfant/stopit/issues/32
-setuptools = "<81"
-gitpython = "^3.1.0"
-
 
 [tool.poetry.group.dev.dependencies]
 poethepoet = "^0.26.1"
@@ -50,8 +45,6 @@ black = "24.3.0"
 flake8 = "6.0.0"
 isort = "5.11.4"
 mypy = "1.9.0"
-appdirs-stubs = "^0.1.0"
-types-appdirs = "^1.4.3.1"
 types-requests = "^2.31"
 ipdb = "^0.13.13"
 pdbpp = "^0.11.7"
@@ -95,7 +88,7 @@ show_error_codes = true
 pretty = true
 
 [[tool.mypy.overrides]]
-module = ["neogit.*", "dynaconf.*", "ipdb.*", "lief.*", "regipy.*", "pypeln.*", "volatility3.*"]
+module = ["neogit.*", "dynaconf.*", "ipdb.*", "lief.*", "regipy.*", "volatility3.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -110,6 +103,4 @@ filterwarnings = [
     "ignore:Relying on Driver's destructor to close the session:DeprecationWarning:neo4j",
     # neomodel datetime warnings
     "ignore:datetime.datetime.utcfromtimestamp\\(\\) is deprecated:DeprecationWarning:neomodel",
-    # stopit pkg_resources deprecation (stopit is unmaintained dependency of pypeln)
-    "ignore:pkg_resources is deprecated as an API:UserWarning:stopit",
 ]

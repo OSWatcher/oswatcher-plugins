@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import sys
 from functools import wraps
 
 import click
-from neogit.model.neo import Commit
+from neogit.service import Neogit
 
-from plugins.plugins import MAP_PLUGIN, PluginType
+from plugins.migrate import migrate as migrate_graph
+from plugins.plugins import EXTRACTORS, MANIFESTS
 
 
 def post_mortem(f):
@@ -17,8 +19,6 @@ def post_mortem(f):
             return f(*args, **kwargs)
         except Exception:
             logging.exception("Post Mortem: An unhandled exception occurred.")
-            import sys
-
             import ipdb
 
             _, _, tb = sys.exc_info()
@@ -28,45 +28,50 @@ def post_mortem(f):
     return wrapper
 
 
-def setup_logging(debug_enabled: bool):
-    level = logging.DEBUG if debug_enabled else logging.INFO
-    logging.basicConfig(level=level)
-    logging.getLogger("neo4j").setLevel(logging.WARNING)
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
+def silence_libraries():
     logging.getLogger("volatility3.framework.symbols.windows.pdbconv").setLevel(logging.WARNING)
     logging.getLogger("volatility3.framework.layers.resources").setLevel(logging.WARNING)
 
 
-@click.command()
+@click.group()
+def runner():
+    """Extracts resources from the files of the commits"""
+    silence_libraries()
+
+
+@runner.command()
 @click.option("--debug", "-d", is_flag=True, help="Toggle debug output")
-@click.option("--force", "-f", is_flag=True, help="Force rerun even if plugin was already executed")
+@click.option("--force", "-f", is_flag=True, help="Extract again what is already extracted")
+@click.option("--retry-unavailable", is_flag=True, help="Extract again what was recorded as unavailable")
 @click.argument("commit_hash")
-@click.argument("plugin_type_str")
+@click.argument("extractors", nargs=-1, type=click.Choice([m.name for m in MANIFESTS], case_sensitive=False))
 @post_mortem
-def runner(debug, force, commit_hash: str, plugin_type_str: str):
-    """Plugin Runner"""
-    setup_logging(debug)
-    # get plugin type enum
-    try:
-        plugin_type = PluginType[plugin_type_str.upper()]
-    except KeyError:
-        logging.error(
-            "Unknow plugin type: %s. Available plugins: %s",
-            plugin_type_str,
-            [e.name for e in PluginType],
+def extract(debug: bool, force: bool, retry_unavailable: bool, commit_hash: str, extractors):
+    """Run extractors on a commit. All of them by default
+
+    The exit status is 1 if a file failed. The next run tries it again.
+    """
+    selected = [e for e in EXTRACTORS if not extractors or e.manifest.name in extractors]
+    reports = Neogit(debug=debug).extract(commit_hash, selected, force, retry_unavailable)
+    for name, report in reports.items():
+        click.echo(
+            f"{name}: {report.extracted} extracted, {report.skipped} already done, "
+            f"{report.unavailable} unavailable, {len(report.failed)} failed"
         )
-        return 1
-    # get Plugin
-    try:
-        plugin_cls = MAP_PLUGIN[plugin_type]
-    except KeyError:
-        logging.error("Unregistered plugin: %s", plugin_type.name)
-        return 1
+        for path, error in report.failed.items():
+            click.echo(f"  {path}: {error!r}")
+    if any(report.failed for report in reports.values()):
+        sys.exit(1)
 
-    # get commit object
-    commit = Commit.nodes.get(hash=commit_hash)
 
-    # instantiate plugin
-    with plugin_cls() as plugin:
-        # __call__
-        plugin(commit, plugin_type_str, force=force)
+@runner.command()
+@click.option("--debug", "-d", is_flag=True, help="Toggle debug output")
+@post_mortem
+def migrate(debug: bool):
+    """Bring a graph written before the resource manifests up to date. It can be interrupted, and run again"""
+    for step, count in migrate_graph(Neogit(debug=debug).db.driver, MANIFESTS).items():
+        click.echo(f"{step}: {count}")
+
+
+if __name__ == "__main__":
+    runner()

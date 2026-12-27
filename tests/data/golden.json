@@ -1,0 +1,58 @@
+{
+  "symbols": {
+    "ntoskrnl.exe": {
+      "url": "https://msdl.microsoft.com/download/symbols/ntoskrnl.exe/559F3C1A852000/ntoskrnl.exe",
+      "sha1": "968936588262927d90869a0260f47a8f8f8be015",
+      "rows": 65616,
+      "sha256": "18f0ba7c777956262da7ffffbb91b4d9e9833b28774770520972abf46872bdac"
+    },
+    "ntdll.dll": {
+      "url": "https://msdl.microsoft.com/download/symbols/ntdll.dll/AC8AFC8118d000/ntdll.dll",
+      "sha1": "339e4c236e716d4b6f6b10359c425eb3d1478df7",
+      "rows": 19886,
+      "sha256": "825896d3386ea2c48e8929209fd69cf7bac50004ec123f25fe57628c9b955b33"
+    },
+    "kernel32.dll": {
+      "url": "https://msdl.microsoft.com/download/symbols/kernel32.dll/CE8E743Bbd000/kernel32.dll",
+      "sha1": "ddb3240888c0ce58b0e0a0d1269033a0ba097bfa",
+      "rows": 8094,
+      "sha256": "b5942b3a250f610dfb294ee43b6a01ac748f99e9534fd4627efe0b3eff7dfec1"
+    },
+    "win32k.sys": {
+      "url": "https://msdl.microsoft.com/download/symbols/win32k.sys/B181FBCEc1000/win32k.sys",
+      "sha1": "05ed5c5afd5ad047928aecd2b0f96b890649b762",
+      "rows": 13043,
+      "sha256": "c4c669869d58a0b172de18ca2e5654943c5ffe0edb99bef71aa1c23facda081e"
+    }
+  },
+  "winreg": {
+    "url": "https://mcr.microsoft.com/v2/windows/nanoserver/blobs/sha256:cf751b6c310563385d8d9df048af1f1a42ed2b637ff7b942f5e3cda0c9b1f2dd",
+    "hives": {
+      "SAM": {
+        "sha1": "8a951dd9c2ae49ccf0474b83b61b1a0c6c422f36",
+        "rows": 2,
+        "sha256": "bbd5bef512d4d46bd917a4cfa6464e47c52b28f74fc366b1021506d1f227672d"
+      },
+      "SECURITY": {
+        "sha1": "8092650d5b0ed8916f663bd095d89ea58273b0a9",
+        "rows": 2,
+        "sha256": "298f02a8bf88ddc688791797a2dcb992a03aa781427504b5a59c6e5bc5b00a94"
+      },
+      "SOFTWARE": {
+        "sha1": "dc15d82769fb6c4d11e2b1e1e298e349bd582768",
+        "rows": 36958,
+        "sha256": "ddd68386a290cc6cca919576cbb6aed25b8a3bec075693ed941a6f4db208df68"
+      },
+      "SYSTEM": {
+        "sha1": "72794ca8b53960dcc142680d9775bfd9b3797b7f",
+        "rows": 30480,
+        "sha256": "8fff1860892234f97bed04f2050ca8c7ffd06b53dede404aec0e36971d9becfa"
+      },
+      "DEFAULT": {
+        "sha1": "cbdefa05003fc0a484ba667cebc75525af331351",
+        "rows": 108,
+        "sha256": "27e955ac20bc248c62e0afb8daf98cd7e9027b342325b7add6e9440f73d01e48"
+      }
+    }
+  }
+}
