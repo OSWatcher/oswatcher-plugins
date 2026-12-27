@@ -1,111 +1,30 @@
-# CLI Reference
+# CLI reference
 
-The `runner` command executes plugins against commits stored in Neo4j.
+The storage settings of neogit (`NEOGIT_*` variables) must be the ones used for the capture.
 
-## Installation
+## `runner extract [OPTIONS] COMMIT_HASH [EXTRACTORS]...`
 
-```bash
-poetry install
-```
+Runs extractors on the files of a commit: `filetype`, `winreg`, `symbols`, `syscalls`, or all of them if there is no
+name. The order of the names does not matter: `symbols` always runs after `filetype`, whose MIME types it needs.
 
-## Usage
+| Option | Effect |
+|---|---|
+| `-f`, `--force` | Extract again what is already extracted |
+| `--retry-unavailable` | Extract again the files recorded as unavailable, such as a binary without a PDB on the symbol server |
+| `-d`, `--debug` | Debug output |
 
-```bash
-poetry run runner [OPTIONS] COMMIT_HASH PLUGIN_TYPE
-```
+It prints one line per extractor, with the number of files: extracted, already done, unavailable, failed.
 
-Or if installed:
+The exit status is 1 if a file failed. A failure does not stop the other files, and the next run tries the file again.
 
-```bash
-runner [OPTIONS] COMMIT_HASH PLUGIN_TYPE
-```
+## `runner migrate [OPTIONS]`
 
-## Arguments
+Brings a graph written by version 0.14 or older up to date. Run it once, before `runner extract`: it stores the
+manifests, records which files are already extracted, gives the `MimeType` nodes a hash, names the `HAS_MIME_TYPE`
+relationships, and deletes the `PluginRun` nodes. It prints the number of changes of each step.
 
-### COMMIT_HASH
-
-The hash of the commit to process. Must exist in the Neo4j database.
-
-### PLUGIN_TYPE
-
-The plugin to execute. Case-insensitive.
-
-**Available plugins:**
-
-| Plugin Type | Description |
-|-------------|-------------|
-| `filetype` | Detects MIME types for all files |
-| `symbols` | Extracts PDB symbols from PE files |
-| `winreg` | Parses Windows Registry hives |
-
-## Options
-
-### `--debug` / `-d`
-
-Enable debug logging output.
-
-```bash
-poetry run runner -d abc123 filetype
-```
-
-## Examples
-
-### Run FileType plugin
-
-```bash
-poetry run runner abc123def456 filetype
-```
-
-### Run Windows Registry plugin with debug output
-
-```bash
-poetry run runner -d abc123def456 winreg
-```
-
-### Run Symbols plugin
-
-```bash
-poetry run runner abc123def456 symbols
-```
-
-## Exit Codes
-
-| Code | Description |
-|------|-------------|
-| 0 | Success |
-| 1 | Unknown plugin type or unregistered plugin |
-
-## Environment
-
-The runner uses Dynaconf for configuration with the environment variable prefix `GPLUGINS`.
-
-See `plugins/config/default_settings.toml` for default configuration values.
-
-## Plugin Execution Order
-
-Some plugins have dependencies:
-
-1. **FileTypePlugin** - No dependencies, can run first
-2. **SymbolsPlugin** - Requires FileTypePlugin to identify PE files
-3. **WinRegistryPlugin** - No dependencies
-
-Recommended execution order:
-
-```bash
-poetry run runner <hash> filetype
-poetry run runner <hash> winreg
-poetry run runner <hash> symbols
-```
+It can be interrupted: run it again to finish. On a migrated graph, it changes nothing.
 
 ## Debugging
 
-The runner includes a post-mortem debugger. If an unhandled exception occurs, it will drop into `ipdb` for inspection:
-
-```python
-# In __main__.py
-@post_mortem
-def runner(debug, commit_hash, plugin_type_str):
-    ...
-```
-
-To use the debugger, ensure `ipdb` is installed (included in dev dependencies).
+An unhandled exception opens an `ipdb` prompt. A file that fails does not: its traceback is in the log.

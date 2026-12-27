@@ -1,6 +1,6 @@
 # OSWatcher Plugins
 
-Analysis plugins for [OSWatcher](https://github.com/OSWatcher) — extract and analyze operating system artifacts (filesystem, registry, PDB symbols, syscalls) and store them as a queryable graph in Neo4j.
+Extractors for [OSWatcher](https://github.com/OSWatcher): they read the files of captured operating systems (registry, PDB symbols, syscalls, MIME types), and [neogit](https://github.com/OSWatcher/neogit) stores the result as a queryable graph in Neo4j.
 
 ## Installation
 
@@ -8,40 +8,40 @@ Analysis plugins for [OSWatcher](https://github.com/OSWatcher) — extract and a
 pip install oswatcher-plugins
 ```
 
-## Plugins
+On the `next` branch, use `poetry install`, with the [neogit](https://github.com/OSWatcher/neogit) repository on its `next` branch, cloned next to this one.
 
-| Plugin | Description |
-|--------|-------------|
-| `FileTypePlugin` | Identifies file types within OS filesystem snapshots |
-| `SymbolsPlugin` | Extracts PDB symbols and struct layouts from PE binaries |
-| `WinRegistryPlugin` | Parses and inserts Windows registry hives |
-| `SyscallsPlugin` | Extracts Windows/Linux syscall tables |
-| `LinuxSymbolsPlugin` | Extracts Linux kernel debug symbols |
+## Extractors
+
+| Extractor | Files | Result |
+|--------|-------------|---|
+| `filetype` | All | MIME type |
+| `winreg` | System registry hives of Windows | Keys and values |
+| `symbols` | Windows kernel and main system DLLs, Ubuntu kernels | Symbols and type layouts, from the published debug symbols |
+| `syscalls` | Linux x86-64 kernels | Syscall table |
 
 ## Usage
 
-Plugins are run via the `runner` CLI against a single [neogit](https://github.com/OSWatcher/neogit) commit:
-
 ```bash
-runner <commit_hash> <plugin_name>
-# example:
-runner 930b7dc140b50b00c192a9ae7f97174823deb378 SYMBOLS
+runner extract <commit_hash>                   # all the extractors
+runner extract <commit_hash> winreg symbols    # some of them
 ```
 
-Available plugins: `FILETYPE`, `SYMBOLS`, `WINREG`, `SYSCALLS`, `LINUX_SYMBOLS`
-(the name is case-insensitive). Use `runner --help` for the full option list,
-including `--force` to rerun a plugin that has already been executed on the commit.
+What is already extracted is skipped. Options and exit status: [CLI reference](docs/reference/cli.md).
+
+A graph written by version 0.14 or older must be migrated once, with `runner migrate`.
 
 ## Requirements
 
 - Python 3.11+
-- A running Neo4j instance (configured via `neogit` settings)
-- [neogit](https://github.com/OSWatcher/neogit) — the underlying graph storage library
+- A running Neo4j instance (configured via `neogit` settings), and the object storage used for the capture
+- `libmagic`
+- For the symbols of Ubuntu kernels: [`dwarf2json`](https://github.com/volatilityfoundation/dwarf2json), `ar` and `zstd` on `PATH`
 
 ## Documentation
 
-- [Syscall Data Model Specification](docs/syscall-data-model.md)
-- [Neo4j Insertion Pattern](docs/neo4j-insertion-pattern.md)
+- [Create an extractor](docs/how-to/create-extractor.md)
+- [Data model](docs/reference/data-model.md)
+- [Query data](docs/how-to/query-data.md)
 
 ## License
 

@@ -1,6 +1,6 @@
-# How to Query Plugin Data
+# How to query extracted data
 
-This guide provides Cypher query examples for accessing data created by OSWatcher Plugins.
+Cypher queries on what the extractors store. The nodes are in the [data model](../reference/data-model.md).
 
 ## Base Model Queries
 
@@ -51,7 +51,7 @@ RETURN target.hash
 
 ---
 
-## FileTypePlugin Queries
+## MIME types
 
 ### List All MIME Types
 
@@ -89,7 +89,7 @@ ORDER BY count DESC
 
 ---
 
-## WinRegistryPlugin Queries
+## Registry
 
 ### List Registry Hives
 
@@ -151,7 +151,7 @@ RETURN "SOFTWARE hive changed" AS result
 
 ---
 
-## SymbolsPlugin Queries
+## Symbols and types
 
 ### List Symbols in PE File
 
@@ -213,7 +213,20 @@ ORDER BY f.offset
 
 ---
 
-## Cross-Plugin Queries
+## Syscalls
+
+### Syscalls added between two kernels
+
+```cypher
+MATCH (:Blob {hash: $new_kernel})-[r:HAS_SYSCALL]->(s:Syscall)
+WHERE NOT EXISTS { (:Blob {hash: $old_kernel})-[:HAS_SYSCALL {name: r.name}]->() }
+RETURN s.index, r.name, s.parameters
+ORDER BY s.index
+```
+
+---
+
+## Several extractors
 
 ### Find PE Files with Specific Symbol
 
@@ -236,16 +249,17 @@ WHERE v.value CONTAINS b.hash  // simplified; real matching would use path
 RETURN v.value, b.hash
 ```
 
-### Full System Analysis
+### What was extracted from a commit
 
 ```cypher
-// Get overview of a commit
-MATCH (c:Commit {hash: $commit_hash})
-OPTIONAL MATCH (c)-[:HAS_PLUGIN_RUN]->(pr:PluginRun)
-RETURN c.hash, c.name, c.date,
-       pr.filetype AS filetype_run,
-       pr.winreg AS winreg_run,
-       pr.symbols AS symbols_run
+MATCH (c:Commit {hash: $commit_hash})-[:OWNS_FILESYSTEM]->(root:Tree)
+MATCH (root)-[:HAS_CHILD_TREE|HAS_CHILD_BLOB*]->(b:Blob)
+WITH DISTINCT b
+RETURN count(b) AS files,
+       count(b.extracted_filetype) AS filetype,
+       count(b.extracted_winreg) AS winreg,
+       count(b.extracted_symbols) AS symbols,
+       count(b.extracted_syscalls) AS syscalls
 ```
 
 ---
